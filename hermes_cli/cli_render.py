@@ -835,16 +835,47 @@ def _cprint(text: str, *, raw: str = ""):
                 screen = renderer._last_screen
                 floor = max(floor, renderer._min_available_height, screen.height if screen else 0)
             columns = app.output.get_size().columns
-            renderer.erase()
-            paint_now()
-            renderer.reset()
-            printed = sum(_line_rows(line, columns) for line in text.split("\n"))
-            if app.output.get_size().columns != columns:
-                _add_suspect_rows(printed)
-            if floor is not None:
-                _set_chrome_floor(max(0, floor - printed))
-            app._request_absolute_cursor_position()
-            app._redraw()
+
+            def _paint_cycle():
+                renderer.erase()
+                paint_now()
+                renderer.reset()
+                printed = sum(_line_rows(line, columns) for line in text.split("\n"))
+                if app.output.get_size().columns != columns:
+                    _add_suspect_rows(printed)
+                if floor is not None:
+                    _set_chrome_floor(max(0, floor - printed))
+                app._request_absolute_cursor_position()
+                app._redraw()
+
+            # One flush per cycle: erase, print and chrome repaint each flushed separately
+            # before, so the terminal painted the erased chrome as its own frame and the
+            # bottom of the screen flickered on every printed line, worst while tokens
+            # stream, where every streamed line blanked and rebuilt the whole chrome
+            # (#158066). Coalesce only for Vt100_Output: its flush merely drains an
+            # internal write buffer and its cursor position is requested with an escape
+            # sequence the terminal answers asynchronously, so holding the flush back
+            # cannot desync anything. Windows outputs query the cursor position through
+            # the console API, which reads the stale position while the deferred writes
+            # have not reached the console yet, so they keep their per-stage flushes until
+            # a dedicated Windows fix exists. Restore with del so no bound method is left
+            # shadowing the class method on the instance.
+            from prompt_toolkit.output.vt100 import Vt100_Output
+
+            if isinstance(app.output, Vt100_Output):
+                real_flush = app.output.flush
+
+                def _defer_flush() -> None:
+                    pass  # the real flush runs once, after the cycle
+
+                app.output.flush = _defer_flush
+                try:
+                    _paint_cycle()
+                finally:
+                    del app.output.flush
+                    real_flush()
+            else:
+                _paint_cycle()
 
     try:
         loop.call_soon_threadsafe(_schedule)
