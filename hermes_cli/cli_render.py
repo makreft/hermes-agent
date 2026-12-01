@@ -852,7 +852,7 @@ def _cprint(text: str, *, raw: str = ""):
             # before, so the terminal painted the erased chrome as its own frame and the
             # bottom of the screen flickered on every printed line, worst while tokens
             # stream, where every streamed line blanked and rebuilt the whole chrome
-            # (#144016). Coalesce only for Vt100_Output: its flush merely drains an
+            # (#158066). Coalesce only for Vt100_Output: its flush merely drains an
             # internal write buffer and its cursor position is requested with an escape
             # sequence the terminal answers asynchronously, so holding the flush back
             # cannot desync anything. Windows outputs query the cursor position through

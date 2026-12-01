@@ -157,7 +157,7 @@ class _CountingIO(io.StringIO):
 
 
 class _PlainOutput:
-    """Output that forwards every call, the way the Windows10_Output wrapper does."""
+    """An output that is not a Vt100_Output: every call is recorded, none buffered."""
 
     def __init__(self):
         self.calls = []
@@ -258,6 +258,14 @@ def test_cprint_paint_cycle_reaches_terminal_as_one_write(monkeypatch):
         < full.index("<CPR>")
         < full.index("<REPAINT>")
     )
+    # The deferred flush must be restored: a bound no-op left on the instance
+    # would silently swallow every later render.
+    assert "flush" not in vars(output)
+    stdout.writes.clear()
+    output.write_raw("<AFTER>")
+    output.flush()
+    assert stdout.writes == ["<AFTER>"]
+    assert stdout.flushes == 2
 
 
 def test_cprint_non_vt100_output_keeps_per_stage_flushes_and_order(monkeypatch):
@@ -276,13 +284,23 @@ def test_cprint_non_vt100_output_keeps_per_stage_flushes_and_order(monkeypatch):
     assert output.calls[2][1] == "hello\n"
 
 
-def test_cprint_updates_chrome_floor_before_redraw(monkeypatch):
+def _vt100_output():
+    from prompt_toolkit.data_structures import Size
+    from prompt_toolkit.output.vt100 import Vt100_Output
+
+    return Vt100_Output(_CountingIO(), lambda: Size(rows=40, columns=120))
+
+
+@pytest.mark.parametrize(
+    "make_output", [lambda: _PlainOutput(), _vt100_output], ids=["plain", "vt100"]
+)
+def test_cprint_updates_chrome_floor_before_redraw(monkeypatch, make_output):
     """_redraw must run after the chrome floor covers the rows just printed.
 
     A redraw that ran before the floor update drew the footer too tall and
     pushed transcript lines into the scrollback.
     """
-    output = _PlainOutput()
+    output = make_output()
     previous = cli_render._CHROME_FLOOR
     try:
         cli_render._set_chrome_floor(8)
