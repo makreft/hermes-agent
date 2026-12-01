@@ -12,6 +12,7 @@ These tests verify the routing logic without spinning up a real PT app.
 
 from __future__ import annotations
 
+import io
 import sys
 import types
 from types import SimpleNamespace
@@ -19,6 +20,7 @@ from types import SimpleNamespace
 import pytest
 
 import cli
+from hermes_cli import cli_render
 
 
 @pytest.fixture(autouse=True)
@@ -135,6 +137,160 @@ def test_cprint_swallows_prompt_toolkit_import_error(monkeypatch):
         sys.meta_path.remove(blocker)
 
     assert direct_prints == ["fallback2"]
+
+
+class _CountingIO(io.StringIO):
+    """Stdout stand-in recording every write and flush reaching the terminal."""
+
+    def __init__(self):
+        super().__init__()
+        self.writes = []
+        self.flushes = 0
+
+    def write(self, data):
+        self.writes.append(data)
+        return super().write(data)
+
+    def flush(self):
+        self.flushes += 1
+        return super().flush()
+
+
+class _PlainOutput:
+    """Output that forwards every call, the way the Windows10_Output wrapper does."""
+
+    def __init__(self):
+        self.calls = []
+
+    def write(self, data):
+        self.calls.append(("text", data))
+
+    def write_raw(self, data):
+        self.calls.append(("raw", data))
+
+    def flush(self):
+        self.calls.append(("flush", ""))
+
+    def get_size(self):
+        return SimpleNamespace(columns=120)
+
+
+class _FakeRenderer:
+    def __init__(self, out):
+        self.output = out
+        self._last_screen = None
+        self._min_available_height = 0
+
+    def erase(self):
+        self.output.write_raw("<ERASE>")
+        self.output.flush()
+
+    def reset(self):
+        self.output.write_raw("<RESET>")
+        self.output.flush()
+
+
+class _FakeLoop:
+    def call_soon_threadsafe(self, cb, *args):
+        cb()  # run the scheduled paint synchronously
+
+
+class _FakeApp:
+    def __init__(self, output):
+        self.output = output
+        self.renderer = _FakeRenderer(output)
+        self.loop = _FakeLoop()
+        self._is_running = True
+        self._running_in_terminal = False
+        self._running_in_terminal_f = None
+        self.floor_at_redraw = None
+
+    def _request_absolute_cursor_position(self):
+        self.output.write_raw("<CPR>")
+
+    def _redraw(self):
+        self.output.write_raw("<REPAINT>")
+        self.floor_at_redraw = cli_render._CHROME_FLOOR
+
+
+def _paint_through_schedule(monkeypatch, output):
+    """Run _cprint's bg-thread path synchronously against a fake app and output."""
+    app = _FakeApp(output)
+    fake_pt_app = types.SimpleNamespace(
+        get_app_or_none=lambda: app,
+        run_in_terminal=lambda *a, **kw: None,
+    )
+    monkeypatch.setitem(sys.modules, "prompt_toolkit.application", fake_pt_app)
+    monkeypatch.setattr(cli, "_PT_ANSI", lambda t: t)
+    # Only the flush behaviour under test lives in _schedule; pt's renderer itself
+    # would need the full Style machinery here.
+    from prompt_toolkit.formatted_text import to_formatted_text
+
+    monkeypatch.setattr(
+        "prompt_toolkit.renderer.print_formatted_text",
+        lambda out, ft, style=None: out.write("".join(frag[1] for frag in to_formatted_text(ft))),
+    )
+    cli._cprint("hello")
+    return app
+
+
+def test_cprint_paint_cycle_reaches_terminal_as_one_write(monkeypatch):
+    """A paint reaches a Vt100 terminal as ONE write: no blank intermediate frame.
+
+    erase, print and chrome repaint each flushed separately before, so the terminal
+    displayed the erased chrome as its own frame: the bottom of the screen flickered
+    on every printed line, worst while tokens streamed (a full repaint per line).
+    """
+    from prompt_toolkit.data_structures import Size
+    from prompt_toolkit.output.vt100 import Vt100_Output
+
+    stdout = _CountingIO()
+    output = Vt100_Output(stdout, lambda: Size(rows=40, columns=120))
+    _paint_through_schedule(monkeypatch, output)
+
+    assert stdout.flushes == 1
+    assert len(stdout.writes) == 1
+    full = stdout.writes[0]
+    assert (
+        full.index("<ERASE>")
+        < full.index("hello\n")
+        < full.index("<RESET>")
+        < full.index("<CPR>")
+        < full.index("<REPAINT>")
+    )
+
+
+def test_cprint_non_vt100_output_keeps_per_stage_flushes_and_order(monkeypatch):
+    """Outputs without Vt100 buffering keep the original per-stage cycle.
+
+    Windows10_Output forwards writes to an inner output and queries the cursor
+    through the console API: capturing writes at the wrapper had reordered the
+    text behind every cursor and colour command, so the cycle stays untouched
+    there until a dedicated Windows fix exists.
+    """
+    output = _PlainOutput()
+    _paint_through_schedule(monkeypatch, output)
+
+    kinds = [kind for kind, _ in output.calls]
+    assert kinds == ["raw", "flush", "text", "raw", "flush", "raw", "raw"]
+    assert output.calls[2][1] == "hello\n"
+
+
+def test_cprint_updates_chrome_floor_before_redraw(monkeypatch):
+    """_redraw must run after the chrome floor covers the rows just printed.
+
+    A redraw that ran before the floor update drew the footer too tall and
+    pushed transcript lines into the scrollback.
+    """
+    output = _PlainOutput()
+    previous = cli_render._CHROME_FLOOR
+    try:
+        cli_render._set_chrome_floor(8)
+        app = _paint_through_schedule(monkeypatch, output)
+        # "hello\n" fills one row at 120 columns: the redraw must see 8 - 1, not 8
+        assert app.floor_at_redraw == 7
+    finally:
+        cli_render._set_chrome_floor(previous)
 
 
 
