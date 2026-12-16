@@ -95,13 +95,15 @@ class _Turn:
     def __init__(self, authority, monkeypatch, winding_down=None):
         import gateway.session_finite as finite
         self.started, self.release, self.executed, self.stops = asyncio.Event(), asyncio.Event(), [], []
+        self.stop_done = asyncio.Event()  # set by the test once the stop itself has finished
 
         async def execute(authority, ref, row):
             self.executed.append(row['payload']['text'])
             self.started.set()
             await self.release.wait()
             if winding_down is not None:
-                winding_down()  # what the interrupted turn still does before it ends
+                await self.stop_done.wait()
+                winding_down()  # what the interrupted turn still does after the stop, before it ends
             return 'done'
         monkeypatch.setattr(finite, 'execute_finite_admission', execute)
         stop = authority.interrupt_as_owner
@@ -424,6 +426,7 @@ async def test_a_hook_the_stopped_turn_fires_while_winding_down_never_starts(tmp
     await _call(viewer, 'session.detach', session_id=sid, subscription_id=held['subscription_id'],
                 end_reason='tui_shutdown')
     await _settled(authority)
+    turn.stop_done.set()
     await async_wait_until(lambda: _outcomes(authority, sid)['r1'][0] == 'terminal')
     assert live_after_firing == [0] and not Path(f'{script}.pid').exists(), 'a stopped session started a hook'
 
@@ -515,33 +518,75 @@ async def test_session_stop_stops_one_session_and_leaves_it_open(tmp_path, monke
 
 
 @pytest.mark.asyncio
-async def test_a_process_the_stopped_turn_starts_while_winding_down_is_killed(tmp_path, monkeypatch):
+@pytest.mark.parametrize('fails', [False, True], ids=['ends', 'execution-raises'])
+async def test_a_process_the_stopped_turn_starts_while_winding_down_is_killed(tmp_path, monkeypatch, fails):
     authority = await _owner(tmp_path, monkeypatch)
     sid = _create(authority, 'tui')
     route = authority.sessions[sid].route
     late = []
     turn = _Turn(authority, monkeypatch,
                  winding_down=lambda: late.append(_spawn(session_key=route, task_id=sid, owner_task_id=sid)))
+    if fails:  # the execution itself raises past the turn (a lost managed worker, a cancelled drain)
+        execute = authority._execute_claimed
+
+        async def raising(*args):
+            await execute(*args)
+            raise RuntimeError('the execution ended in an error')
+        authority._execute_claimed = raising
     await _call(_viewer(authority), 'session.resume', session_id=sid)
     await turn.start(authority, sid)
 
     await _call(_viewer(authority), 'session.stop', session_id=sid)
-    await async_wait_until(lambda: _outcomes(authority, sid)['r1'][0] == 'terminal')
-    wait_until(lambda: late and not _running(late[0]), what='the late process killed when the stopped turn ended')
+    turn.stop_done.set()
+    await async_wait_until(lambda: bool(late))
+    wait_until(lambda: not _running(late[0]), what='the late process killed when the stopped turn ended')
+    assert authority.stopped_turns == {}
 
 
-@pytest.mark.asyncio
-async def test_a_restored_session_with_no_window_yet_stops_after_the_grace(tmp_path, monkeypatch):
-    """A gateway restart under a session: its input runs again with nobody watching unless a window is
-    back within the grace, as after a vanished window."""
+def _queue(authority, sid, *texts):
+    from hermes_state_runtime import admit_session_input
+    user = authority.sessions[sid].source.user_id
+    for number, text in enumerate(texts, 1):
+        admit_session_input(authority.db, epoch=authority.epoch, principal_id=user, session_id=sid,
+                            request_id=f'r{number}', payload={'text': text})
+
+
+async def _restart_with_queued_input(tmp_path, monkeypatch):
+    """A gateway restart under a TUI session and a Desktop one, each with input queued from before it."""
     from gateway.session_local_recovery import recover_local_sessions
     armed = _capture_timers(monkeypatch)
     authority = await _owner(tmp_path, monkeypatch)
-    sid = _create(authority, 'tui')
-    _create(authority, 'gui')  # Desktop is not in the default list: it keeps no stop
+    sid, desktop = _create(authority, 'tui'), _create(authority, 'gui')
+    _queue(authority, sid, 'queued before the restart')
+    _queue(authority, desktop, 'desktop input')
+    turn = _Turn(authority, monkeypatch)
+    turn.release.set()
     recover_local_sessions(authority, schedule=True)
     await _settled(authority)
+    await async_wait_until(lambda: turn.executed == ['desktop input'])
+    return authority, sid, armed, turn
+
+
+@pytest.mark.asyncio
+async def test_input_queued_before_a_restart_waits_for_a_window(tmp_path, monkeypatch):
+    """Restored with no window, a session's queued input never runs unwatched: a window coming back runs it,
+    Desktop's runs as before."""
+    authority, sid, armed, turn = await _restart_with_queued_input(tmp_path, monkeypatch)
     assert list(authority.close_stops) == [sid] and [delay for delay, _ in armed] == [15.0]
+    assert _outcomes(authority, sid)['r1'] == ('queued', None)
+
+    await _call(_viewer(authority), 'session.resume', session_id=sid)
+    await async_wait_until(lambda: 'queued before the restart' in turn.executed)
+    assert authority.close_stops == {}
+
+
+@pytest.mark.asyncio
+async def test_input_queued_before_a_restart_is_cancelled_when_no_window_comes(tmp_path, monkeypatch):
+    authority, sid, armed, turn = await _restart_with_queued_input(tmp_path, monkeypatch)
+    armed[0][1]()
+    await _settled(authority)
+    assert _outcomes(authority, sid)['r1'] == ('terminal', 'cancelled')
+    assert 'queued before the restart' not in turn.executed and authority.parked_restores == set()
 
 
 @pytest.mark.asyncio

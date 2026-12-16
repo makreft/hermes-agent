@@ -482,7 +482,8 @@ def recover_local_sessions(authority, *, schedule=False):
             if any(row['status'] == 'unknown' for row in pending):
                 continue  # the drain pauses on it until its user's Discard
             if schedule and pending:
-                authority._schedule(ref)
+                from gateway.session_close_stop import schedule_restored
+                schedule_restored(authority, ref)
             orphans.append(sid)
         except (_ReceiptRefused, _CatchUpPending):
             continue  # logged: the check that refused it, or the catch-up handed to a worker

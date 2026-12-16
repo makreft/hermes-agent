@@ -29,6 +29,7 @@ delegations until one attaches, which makes their late results notes, not turns
 Ending the row stays the viewer-close path's (gateway/session_viewer_close).
 """
 import asyncio
+import contextlib
 import inspect
 import logging
 import sqlite3
@@ -125,6 +126,23 @@ async def arm_startup_close_stops(authority, session_ids):
         await arm_vanished_viewer_stop(authority, session_id)
 
 
+def schedule_restored(authority, ref):
+    """Boot: a restored session has queued input. One in ``sessions.stop_on_close`` has no window yet, so
+    its input waits for one (``drain_parked_restore``) instead of running unwatched; the grace stop
+    (``arm_startup_close_stops``) cancels it if none comes. Blocking (profile config)."""
+    if close_stop_grace(authority, ref.session_id) is None:
+        authority._schedule(ref)
+        return
+    authority.parked_restores.add(ref.session_id)
+
+
+def drain_parked_restore(authority, ref):
+    """A viewer attached: input parked at boot runs now."""
+    if ref.session_id in authority.parked_restores:
+        authority.parked_restores.discard(ref.session_id)
+        authority._schedule(ref)
+
+
 def cancel_close_stop(authority, session_id):
     """A viewer attached within the grace: the pending stop never fires."""
     handle = authority.close_stops.pop(session_id, None)
@@ -159,6 +177,7 @@ async def stop_session(authority, session_id, reason, *, delegations=True):
     if live is None or is_history_mount(live):
         return stopped
     ref = SessionRef(authority.profile_id, session_id)
+    authority.parked_restores.discard(session_id)  # its queue is cancelled below, nothing to drain later
     from gateway.session_viewer_close import _physical_target
     parents = tuple(dict.fromkeys((session_id, _physical_target(authority, session_id))))
     # The hooks first: from here on, none the winding-down turn fires starts.
@@ -186,10 +205,18 @@ async def _step(stopped, name, call, default):
         return default
 
 
-async def after_stopped_turn(authority, ref, row):
-    """The drain, right after a turn ran: when it is the turn a stop interrupted, end what it still
-    started between the stop and its end (a background process, an ``async_rewake`` hook its
-    turn-end event fired), before the next input runs."""
+@contextlib.asynccontextmanager
+async def sweep_after_stopped_turn(authority, ref, row):
+    """Around one turn of the drain: when it is the turn a stop interrupted, end what it still started
+    between the stop and its end (a background process, an ``async_rewake`` hook its turn-end event
+    fired) once it ends, also when it raised, before the next input runs."""
+    try:
+        yield
+    finally:
+        await _after_stopped_turn(authority, ref, row)
+
+
+async def _after_stopped_turn(authority, ref, row):
     if authority.stopped_turns.get(ref.session_id) != row.get('generation'):
         return
     del authority.stopped_turns[ref.session_id]

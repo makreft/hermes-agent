@@ -194,6 +194,8 @@ class SessionAuthority:
         self.close_stops = {}
         # session id -> generation of the turn a stop interrupted, swept once more when it ends
         self.stopped_turns = {}
+        # Restored at boot with queued input and no window yet: drained when one attaches (session_close_stop)
+        self.parked_restores = set()
         # Logical owner rotated away by the exhaustion auto-reset -> its session key: an admission
         # that reserved it before the rotation commits on that key's current route instead.
         self.rotated_owners = {}
@@ -409,6 +411,8 @@ class SessionAuthority:
             snapshot = SubscriptionSnapshot(subscription, handle, epoch, sequence, history,
                                         tuple(self._pending_receipt(r) for r in pending_rows(self, ref)), prompts,
                                         transcript_target=target)
+        from gateway.session_close_stop import drain_parked_restore
+        drain_parked_restore(self, ref)  # input restored at boot runs now that someone watches
         from gateway.session_viewer_close import cancel_persisted_close
         await asyncio.to_thread(cancel_persisted_close, self, ref.session_id)  # the viewer cancels it
         from gateway.session_deferred_pick import reask_on_attach
@@ -1382,11 +1386,12 @@ class SessionAuthority:
                 return
             admission_id = row['admission_id']
             from gateway.run_plugin_injection import admission_turn_scope
+            from gateway.session_close_stop import sweep_after_stopped_turn
             try:
+                # What a stopped turn started while winding down goes when it ends, however it ends.
                 with admission_turn_scope(self, ref, live, row):
-                    response, outcome = await self._execute_claimed(ref, live, row)
-                from gateway.session_close_stop import after_stopped_turn
-                await after_stopped_turn(self, ref, row)  # what a stopped turn started while winding down
+                    async with sweep_after_stopped_turn(self, ref, row):
+                        response, outcome = await self._execute_claimed(ref, live, row)
                 if outcome == 'settled_unknown':
                     self.deferred_resets.pop(live.route, None)  # no settlement follows, as below
                     continue

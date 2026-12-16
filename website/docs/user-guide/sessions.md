@@ -552,7 +552,9 @@ running turn is interrupted (an approval or question it was waiting on is withdr
 cancelled, its async subagents are interrupted, the background processes it started are killed (also those
 started with `persist_on_release`), and its waiting [`async_rewake`](features/hooks.md#async-rewake) hooks
 end. What the interrupted turn still starts while it winds down goes too, and none of the session's
-`async_rewake` hooks starts again until a window shows it or you send it a message.
+`async_rewake` hooks starts again until a window shows it or you send it a message (a plugin that injects
+a message as the user counts as one). Input still queued from before a gateway restart waits for a window
+instead of running unwatched.
 
 Closing the session stops it at once: exit (`/exit`, or Ctrl+D, also mid-turn), `/new`, a resume switch,
 and the terminal window's close button. The close button sends the client SIGHUP, as a dropped SSH link

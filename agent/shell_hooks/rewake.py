@@ -68,7 +68,8 @@ _runs: dict[tuple, _Run] = {}
 _streaks: dict[tuple, tuple[int, frozenset]] = {}
 _stopping: set = set()  # processes in their SIGTERM grace, so an exit can still SIGKILL them
 # Session ids a stop holds (``cancel_session(hold=True)``): no run starts for them until ``release_session``
-# or a turn of their user. The stopped turn still fires its turn-end events as it winds down.
+# or a turn of their user (``_on_turn_start``'s judgement: a plugin's ``inject_message`` reads as the user too).
+# The stopped turn still fires its turn-end events as it winds down.
 _held: set = set()
 _closed = False  # set by a fencing stop_all: the process is exiting
 _quiet_skips: set = set()  # hook keys whose firing under another session's binding was logged at info

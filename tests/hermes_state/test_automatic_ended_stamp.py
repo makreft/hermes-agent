@@ -58,6 +58,8 @@ class TestAutomaticEndReasonPredicate:
             "agent_close",
             "startup_orphan_reap",
             "superseded_by_resume",
+            "cli_hangup",
+            "tui_hangup",
         ):
             assert is_automatic_end_reason(reason), reason
         for reason in (
@@ -73,7 +75,7 @@ class TestAutomaticEndReasonPredicate:
 
 class TestPublishHealsAutomaticStamp:
     @pytest.mark.parametrize(
-        "reason", ["tui_shutdown", "ws_disconnect", "ws_orphan_reap", "idle_timeout"]
+        "reason", ["tui_shutdown", "ws_disconnect", "ws_orphan_reap", "idle_timeout", "cli_hangup", "tui_hangup"]
     )
     def test_rotation_publishes_through_automatic_stamp(
         self, db: SessionDB, reason: str
