@@ -22,6 +22,7 @@ import { ZERO } from '../domain/usage.js'
 import { type GatewayClient } from '../gatewayClient.js'
 import { t } from '../i18n/runtime.js'
 import { launchRouteServes, localCreationOptions } from '../launchOptions.js'
+import { setHangupClose } from '../lib/hangupClose.js'
 import { migratePendingInputs } from '../lib/pendingInputs.js'
 import { asRpcResult } from '../lib/rpc.js'
 import type { Msg, PanelSection } from '../types.js'
@@ -134,7 +135,7 @@ const trimTail = (items: Msg[]) => {
   return q
 }
 
-type CanonicalEndReason = 'tui_close' | 'tui_shutdown'
+type CanonicalEndReason = 'tui_close' | 'tui_hangup' | 'tui_shutdown'
 
 export interface UseSessionLifecycleOptions {
   colsRef: { current: number }
@@ -269,12 +270,21 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
     [gw.isCanonical, rpc]
   )
 
-  // Exit (`/quit`, Ctrl+D): main's sidecar stamped every session it held `tui_shutdown` at shutdown.
-  const closeForExit = useCallback(async () => {
-    const open = [...canonicalSubscriptions.current.entries()]
+  const closeHeld = useCallback(
+    async (endReason: CanonicalEndReason) => {
+      const open = [...canonicalSubscriptions.current.entries()]
 
-    await Promise.all(open.map(([sessionId, subscriptionId]) => detachCanonical(sessionId, subscriptionId, 'tui_shutdown')))
-  }, [detachCanonical])
+      await Promise.all(open.map(([sessionId, subscriptionId]) => detachCanonical(sessionId, subscriptionId, endReason)))
+    },
+    [detachCanonical]
+  )
+
+  // Exit (`/quit`, Ctrl+D): main's sidecar stamped every session it held `tui_shutdown` at shutdown.
+  const closeForExit = useCallback(() => closeHeld('tui_shutdown'), [closeHeld])
+
+  // A lost terminal (lib/hangupClose.ts): the owner decides whether that closes the session.
+  const closeForHangup = useCallback(() => closeHeld('tui_hangup'), [closeHeld])
+  useEffect(() => setHangupClose(closeForHangup), [closeForHangup])
 
   // The Ink session switcher's `^d` close of a live row. On the legacy transport it is main's
   // `session.close`; on a canonical gateway that method is not in the contract (-32601), so the view
@@ -827,6 +837,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
     () => ({
       activateLiveSession,
       closeForExit,
+      closeForHangup,
       closeLiveView,
       closeSession,
       guardBusySessionSwitch,
@@ -840,6 +851,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
     [
       activateLiveSession,
       closeForExit,
+      closeForHangup,
       closeLiveView,
       closeSession,
       guardBusySessionSwitch,

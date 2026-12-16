@@ -192,6 +192,8 @@ class SessionAuthority:
         self.orphan_closes = {}  # session id -> grace timer of a session left with no viewer, never closed
         # session id -> grace timer of the stop a vanished last viewer arms (gateway/session_close_stop)
         self.close_stops = {}
+        # session id -> generation of the turn a stop interrupted, swept once more when it ends
+        self.stopped_turns = {}
         # Logical owner rotated away by the exhaustion auto-reset -> its session key: an admission
         # that reserved it before the rotation commits on that key's current route instead.
         self.rotated_owners = {}
@@ -386,8 +388,9 @@ class SessionAuthority:
             self.pending_closes.pop(ref.session_id, None)
             from gateway.session_viewer_close import cancel_orphan_close
             cancel_orphan_close(self, ref.session_id)
-            from gateway.session_close_stop import cancel_close_stop
+            from gateway.session_close_stop import cancel_close_stop, release_stop_holds
             cancel_close_stop(self, ref.session_id)  # a viewer is back before its grace ran out
+            release_stop_holds(self, ref.session_id)  # and its hooks may wake it again
             from tools.async_delegation import allow_for_session
             allow_for_session((self.profile_id, ref.session_id))  # a closed session's work may start again
             transport = self.events.get(actor.transport_id)
@@ -436,6 +439,8 @@ class SessionAuthority:
                         await asyncio.to_thread(release_editor_mcp, self, [session_id])
                     finally:
                         live.detaching -= 1
+                    from gateway.session_close_stop import hangup_detach
+                    end_reason, orphaned = await hangup_detach(self, session_id, end_reason, orphaned)
                     if end_reason:
                         from gateway.session_viewer_close import close_viewer_session
                         await close_viewer_session(self, session_id, end_reason)
@@ -1380,6 +1385,8 @@ class SessionAuthority:
             try:
                 with admission_turn_scope(self, ref, live, row):
                     response, outcome = await self._execute_claimed(ref, live, row)
+                from gateway.session_close_stop import after_stopped_turn
+                await after_stopped_turn(self, ref, row)  # what a stopped turn started while winding down
                 if outcome == 'settled_unknown':
                     self.deferred_resets.pop(live.route, None)  # no settlement follows, as below
                     continue

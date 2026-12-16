@@ -235,7 +235,7 @@ class CLITuiRuntimeMixin:
             self._drain_process_notifications("cli-post-turn")
 
     def _tui_signal_handler(self, signum, frame):
-        """SIGHUP/SIGTERM -> graceful shutdown; a gateway viewer only disconnects (the session lives on).
+        """SIGHUP/SIGTERM -> graceful shutdown; a gateway viewer hangs up and its owner decides.
 
         The agent is hard-interrupted first so its daemon thread can kill the tool's
         setsid subprocess group before the main thread unwinds (else an orphan child).
@@ -255,8 +255,9 @@ class CLITuiRuntimeMixin:
         _arm_exit_watchdog_on_shutdown_signal()
         from hermes_cli.cli_shutdown import _is_gateway_viewer
         if _is_gateway_viewer(self):
-            # A lost terminal (SIGHUP, or the emulator's SIGTERM) is a disconnect, not /exit: the
-            # gateway keeps the turn and its background subagents, as for a dropped socket. A signal
+            # A lost terminal (its window's close button, SIGHUP, the emulator's SIGTERM) hangs up
+            # (``cli_hangup``): the owner stops and closes a session in ``sessions.stop_on_close`` at
+            # once and treats any other as a dropped socket (gateway/session_close_stop). A signal
             # landing after /exit or Ctrl+D already asked to close keeps that close (and --delete).
             if not self._should_exit:
                 self._viewer_disconnected = self._detach_on_exit = True
@@ -528,8 +529,8 @@ class CLITuiRuntimeMixin:
         from hermes_cli.cli_shutdown import _gateway_owns_session_end
         if self.agent and self._agent_running and not (
                 self._detach_on_exit and _gateway_owns_session_end(self.agent)):
-            # A gateway turn left by Ctrl+D is not interrupted: ``end_session`` below detaches this
-            # viewer and the owner closes the row once the turn settles (gateway/session_viewer_close).
+            # A gateway turn left by Ctrl+D or a hangup is not interrupted here: ``end_session`` below
+            # detaches this viewer and the owner decides (gateway/session_close_stop, session_viewer_close).
             with suppress(Exception):
                 request_hard_interrupt(self.agent)
         if self._voice_recorder:
@@ -549,9 +550,11 @@ class CLITuiRuntimeMixin:
         self._persist_active_session_before_close()
 
         _closing_sid = self._closing_session_id()
-        if self._viewer_disconnected:
-            # No detach: the socket drops at exit and the owner treats that as an orphaned viewer
-            # (``ws_orphan_reap`` after its grace), never as a close that stops delegations.
+        if self._viewer_disconnected and self._session_db and _closing_sid:
+            # Hung up: only the owner knows whether that closes the session (``cli_hangup``); the
+            # row and its history stay as the owner leaves them.
+            with suppress(Exception, KeyboardInterrupt):
+                self._session_db.end_session(_closing_sid, "cli_hangup")
             _closing_sid = None
         if self._session_db and _closing_sid:
             try:

@@ -16,7 +16,9 @@ A result the parent carries on from (``resumes_parent``: an async delegation's f
 background process's exit) runs as a turn with no viewer too. A viewer going away is not the user
 ending the work: a laptop asleep, a dropped socket or a closed browser tab leaves the session's plan
 mid-flight, and the parent dispatched that work to carry on when it finished. Only a chat the user
-closed (exit, /new, a resume or branch switch) keeps its results as notes. An async delegation whose
+closed (exit, /new, a resume or branch switch) keeps its results as notes. A session in
+``sessions.stop_on_close`` whose last window went has that work stopped (gateway/session_close_stop),
+so little is left to resume; an ``async_rewake`` hook's wake is never a resume. An async delegation whose
 final result has a failed child (``wakes_parent``) is a resume too, bounded: at most
 ``UNATTENDED_WAKE_LIMIT`` failed-result wakes in a row while nobody watches. Only failed delegations
 spend that limit: successful results and process exits, whatever their exit code, are not counted.

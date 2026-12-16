@@ -92,7 +92,7 @@ class _Turn:
     """A running turn that ends when it is stopped (the agent's hard interrupt, here recorded), and a
     second input queued behind it."""
 
-    def __init__(self, authority, monkeypatch):
+    def __init__(self, authority, monkeypatch, winding_down=None):
         import gateway.session_finite as finite
         self.started, self.release, self.executed, self.stops = asyncio.Event(), asyncio.Event(), [], []
 
@@ -100,6 +100,8 @@ class _Turn:
             self.executed.append(row['payload']['text'])
             self.started.set()
             await self.release.wait()
+            if winding_down is not None:
+                winding_down()  # what the interrupted turn still does before it ends
             return 'done'
         monkeypatch.setattr(finite, 'execute_finite_admission', execute)
         stop = authority.interrupt_as_owner
@@ -157,9 +159,9 @@ async def test_a_vanished_window_stops_turn_queue_and_processes_after_the_grace(
     turn = _Turn(authority, monkeypatch)
     await turn.start(authority, sid)
     # One the turn started, one kept on purpose past the session's end, one of another session.
-    started = _spawn(task_id=sid, owner_task_id=sid)
-    persisted = _spawn(session_key=route, persist_on_release=True)
-    other = _spawn(task_id='another-session', owner_task_id='another-session')
+    started = _spawn(session_key=route, task_id=sid, owner_task_id=sid)
+    persisted = _spawn(session_key=route, task_id=sid, owner_task_id=sid, persist_on_release=True)
+    other = _spawn(session_key='another-route', task_id='another-session', owner_task_id='another-session')
 
     await viewer.close()  # the terminal is killed: no end_reason
     assert [delay for delay, _ in armed] == [15.0]
@@ -195,23 +197,89 @@ async def test_a_window_back_within_the_grace_keeps_the_turn_running(tmp_path, m
 
 
 @pytest.mark.asyncio
-async def test_closing_the_window_stops_at_once(tmp_path, monkeypatch):
-    """A viewer that closes the session (TUI exit, classic CLI exit) needs no grace."""
+@pytest.mark.parametrize('source, reason', [('tui', 'tui_shutdown'), ('cli', 'cli_close')])
+async def test_closing_the_window_stops_at_once(tmp_path, monkeypatch, source, reason):
+    """A viewer that closes the session (TUI exit; classic CLI /exit, or Ctrl+D mid-turn, which no longer
+    leaves the turn to finish) needs no grace."""
     armed = _capture_timers(monkeypatch)
     authority = await _owner(tmp_path, monkeypatch)
-    sid = _create(authority, 'tui')
+    sid = _create(authority, source)
     viewer = _viewer(authority)
     held = await _call(viewer, 'session.resume', session_id=sid)
     turn = _Turn(authority, monkeypatch)
     await turn.start(authority, sid)
 
     await _call(viewer, 'session.detach', session_id=sid, subscription_id=held['subscription_id'],
-                end_reason='tui_shutdown')
+                end_reason=reason)
     await _settled(authority)
     assert armed == [] and len(turn.stops) == 1
     assert _outcomes(authority, sid)['r2'] == ('terminal', 'cancelled')
     # With its queue gone the close completes as soon as the stopped turn settles.
-    await async_wait_until(lambda: authority.db.get_session(sid)['end_reason'] == 'tui_shutdown')
+    await async_wait_until(lambda: authority.db.get_session(sid)['end_reason'] == reason)
+
+
+@pytest.mark.asyncio
+async def test_only_the_last_of_two_windows_stops_the_session(tmp_path, monkeypatch):
+    authority = await _owner(tmp_path, monkeypatch)
+    sid = _create(authority, 'tui')
+    first, second = _viewer(authority), _viewer(authority)
+    held = await _call(first, 'session.resume', session_id=sid)
+    await _call(second, 'session.resume', session_id=sid)
+    turn = _Turn(authority, monkeypatch)
+    await turn.start(authority, sid)
+
+    await _call(first, 'session.detach', session_id=sid, subscription_id=held['subscription_id'],
+                end_reason='tui_shutdown')
+    await _settled(authority)
+    assert turn.stops == [] and _outcomes(authority, sid)['r2'] == ('queued', None), 'one window still shows it'
+
+    await second.close()
+    assert sid in authority.close_stops, 'the last window going arms the stop'
+    turn.release.set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('source, reason', [('tui', 'tui_hangup'), ('cli', 'cli_hangup')])
+async def test_the_window_close_button_stops_at_once(tmp_path, monkeypatch, source, reason):
+    """The terminal window's close button sends the client SIGHUP: it hangs up, and a session in
+    ``stop_on_close`` stops and closes with no grace, as on exit."""
+    armed = _capture_timers(monkeypatch)
+    authority = await _owner(tmp_path, monkeypatch)
+    sid = _create(authority, source)
+    viewer = _viewer(authority)
+    held = await _call(viewer, 'session.resume', session_id=sid)
+    turn = _Turn(authority, monkeypatch)
+    await turn.start(authority, sid)
+
+    await _call(viewer, 'session.detach', session_id=sid, subscription_id=held['subscription_id'], end_reason=reason)
+    await _settled(authority)
+    assert armed == [] and len(turn.stops) == 1
+    assert _outcomes(authority, sid)['r2'] == ('terminal', 'cancelled')
+    await async_wait_until(lambda: authority.db.get_session(sid)['end_reason'] == reason)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('source, config', [('gui', ''), ('tui', 'sessions:\n  stop_on_close: []\n')],
+                         ids=['desktop', 'opted-out'])
+async def test_a_hangup_outside_stop_on_close_is_only_a_dropped_viewer(tmp_path, monkeypatch, source, config):
+    """Without ``stop_on_close`` a lost terminal is what it was (#106742): the turn runs on and the row stays
+    open for a viewer to come back; only the orphan close ends it later."""
+    armed = _capture_timers(monkeypatch)
+    authority = await _owner(tmp_path, monkeypatch)
+    if config:
+        (Path(authority.db.db_path).parent / 'config.yaml').write_text(config)
+    sid = _create(authority, source)
+    viewer = _viewer(authority)
+    held = await _call(viewer, 'session.resume', session_id=sid)
+    turn = _Turn(authority, monkeypatch)
+    await turn.start(authority, sid)
+
+    await _call(viewer, 'session.detach', session_id=sid, subscription_id=held['subscription_id'],
+                end_reason='tui_hangup')
+    await _settled(authority)
+    assert armed == [] and turn.stops == [] and _outcomes(authority, sid)['r2'] == ('queued', None)
+    assert sid not in authority.pending_closes and sid in authority.orphan_closes
+    turn.release.set()
 
 
 @pytest.mark.asyncio
@@ -273,22 +341,37 @@ def _hook(tmp_path, body):
     return script
 
 
-def _fire_hook(tmp_path, sid, route, body):
-    """Register an ``async_rewake`` hook and fire it from a turn of *sid*; returns its pid."""
+def _register_hook(tmp_path, body):
+    """An ``async_rewake`` hook on ``post_llm_call``; returns its script."""
     from agent import shell_hooks
-    from gateway.session_context import clear_session_vars, set_session_vars
-    from hermes_cli import plugins
     script = _hook(tmp_path, body)
     cfg = {'hooks': {'post_llm_call': [{'command': str(script), 'async_rewake': True}]}}
     assert len(shell_hooks.register_from_config(cfg, accept_hooks=True)) == 1
+    return script
+
+
+def _invoke_hook(sid, route):
+    """Fire the hook event from a turn of *sid*."""
+    from gateway.session_context import clear_session_vars, set_session_vars
+    from hermes_cli import plugins
     tokens = set_session_vars(platform='local', chat_id=sid, chat_type='dm', user_id='owner',
                               session_key=route, session_id=sid)
     try:
         plugins.get_plugin_manager().invoke_hook('post_llm_call', session_id=sid)
     finally:
         clear_session_vars(tokens)
+
+
+def _hook_pid(script):
     marker = Path(f'{script}.pid')
     return int(wait_until(lambda: marker.exists() and marker.read_text().strip(), what='hook started'))
+
+
+def _fire_hook(tmp_path, sid, route, body):
+    """Register an ``async_rewake`` hook and fire it from a turn of *sid*; returns its pid."""
+    script = _register_hook(tmp_path, body)
+    _invoke_hook(sid, route)
+    return _hook_pid(script)
 
 
 def _alive(pid):
@@ -317,6 +400,36 @@ async def test_closing_the_window_ends_its_waiting_hooks_without_a_wake(tmp_path
     wait_until(lambda: not any(t.name.startswith('shell-hook-rewake[') and t.is_alive()
                                for t in threading.enumerate()), what='hook run thread done')
     assert process_registry.completion_queue.empty(), 'a stopped hook never wakes the session'
+
+
+@pytest.mark.asyncio
+async def test_a_hook_the_stopped_turn_fires_while_winding_down_never_starts(tmp_path, monkeypatch):
+    """The interrupted turn still fires its turn-end events (``on_session_end`` runs at every turn end):
+    the stopped session holds its async hooks until a viewer is back, so none outlives the close."""
+    from agent.shell_hooks import rewake
+    authority = await _owner(tmp_path, monkeypatch)
+    sid = _create(authority, 'tui')
+    route = authority.sessions[sid].route
+    script = _register_hook(tmp_path, STUBBORN)
+    live_after_firing = []
+
+    def wind_down():
+        _invoke_hook(sid, route)
+        live_after_firing.append(rewake.live_run_count())
+    viewer = _viewer(authority)
+    held = await _call(viewer, 'session.resume', session_id=sid)
+    turn = _Turn(authority, monkeypatch, winding_down=wind_down)
+    await turn.start(authority, sid)
+
+    await _call(viewer, 'session.detach', session_id=sid, subscription_id=held['subscription_id'],
+                end_reason='tui_shutdown')
+    await _settled(authority)
+    await async_wait_until(lambda: _outcomes(authority, sid)['r1'][0] == 'terminal')
+    assert live_after_firing == [0] and not Path(f'{script}.pid').exists(), 'a stopped session started a hook'
+
+    await _call(_viewer(authority), 'session.resume', session_id=sid)  # its window is back
+    _invoke_hook(sid, route)
+    assert _alive(_hook_pid(script)), 'a watched session runs its hooks again'
 
 
 async def _local_with_hook_wake(tmp_path, monkeypatch):
@@ -390,15 +503,57 @@ async def test_session_stop_stops_one_session_and_leaves_it_open(tmp_path, monke
     await _call(viewer, 'session.resume', session_id=sid)
     turn = _Turn(authority, monkeypatch)
     await turn.start(authority, sid)
-    started = _spawn(task_id=sid, owner_task_id=sid)
-    other = _spawn(task_id=other_sid, owner_task_id=other_sid)
+    started = _spawn(session_key=authority.sessions[sid].route, task_id=sid, owner_task_id=sid)
+    other = _spawn(session_key=authority.sessions[other_sid].route, task_id=other_sid, owner_task_id=other_sid)
 
     stopped = await _call(_viewer(authority), 'session.stop', session_id=sid)
 
-    assert stopped == {'interrupted': True, 'cancelled': 1, 'processes': 1, 'hooks': 0}
+    assert stopped == {'interrupted': True, 'cancelled': 1, 'processes': 1, 'hooks': 0, 'failed': []}
     assert len(turn.stops) == 1 and _outcomes(authority, sid)['r2'] == ('terminal', 'cancelled')
     assert not _running(started) and _running(other)
     assert authority.db.get_session(sid)['ended_at'] is None, 'stopped, not closed'
+
+
+@pytest.mark.asyncio
+async def test_a_process_the_stopped_turn_starts_while_winding_down_is_killed(tmp_path, monkeypatch):
+    authority = await _owner(tmp_path, monkeypatch)
+    sid = _create(authority, 'tui')
+    route = authority.sessions[sid].route
+    late = []
+    turn = _Turn(authority, monkeypatch,
+                 winding_down=lambda: late.append(_spawn(session_key=route, task_id=sid, owner_task_id=sid)))
+    await _call(_viewer(authority), 'session.resume', session_id=sid)
+    await turn.start(authority, sid)
+
+    await _call(_viewer(authority), 'session.stop', session_id=sid)
+    await async_wait_until(lambda: _outcomes(authority, sid)['r1'][0] == 'terminal')
+    wait_until(lambda: late and not _running(late[0]), what='the late process killed when the stopped turn ended')
+
+
+@pytest.mark.asyncio
+async def test_a_restored_session_with_no_window_yet_stops_after_the_grace(tmp_path, monkeypatch):
+    """A gateway restart under a session: its input runs again with nobody watching unless a window is
+    back within the grace, as after a vanished window."""
+    from gateway.session_local_recovery import recover_local_sessions
+    armed = _capture_timers(monkeypatch)
+    authority = await _owner(tmp_path, monkeypatch)
+    sid = _create(authority, 'tui')
+    _create(authority, 'gui')  # Desktop is not in the default list: it keeps no stop
+    recover_local_sessions(authority, schedule=True)
+    await _settled(authority)
+    assert list(authority.close_stops) == [sid] and [delay for delay, _ in armed] == [15.0]
+
+
+@pytest.mark.asyncio
+async def test_session_stop_reaches_local_sessions_only(tmp_path, monkeypatch):
+    """A messaging chat's route outlives its conversation: a stop of one must not refuse the next one's
+    delegations or reach its processes."""
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+    authority = await _owner(tmp_path, monkeypatch)
+    ref = authority.register(SessionSource(platform=Platform.TELEGRAM, chat_id='42', chat_type='dm', user_id='owner'))
+    reply = await _viewer(authority).dispatch({'id': 1, 'method': 'session.stop', 'params': {'session_id': ref.session_id}})
+    assert reply['error']['message'] == 'unsupported_projection', reply
 
 
 @pytest.mark.asyncio
@@ -408,3 +563,23 @@ async def test_session_stop_is_refused_to_another_user(tmp_path, monkeypatch):
     reply = await _viewer(authority, user='stranger').dispatch(
         {'id': 1, 'method': 'session.stop', 'params': {'session_id': sid}})
     assert reply['error']['message'] == 'permission_denied'
+
+
+def test_closing_the_window_denies_a_pending_approval(tmp_path):
+    """A real turn waits on an approval for a real ``rm -r`` when its CLI window exits: the stop withdraws
+    the prompt fail-closed, the command never runs, the model is not called again and the row ends."""
+    import json
+    import subprocess
+    import sys
+    repo = Path(__file__).resolve().parents[2]
+    home, state = tmp_path / 'home', tmp_path / 'state'
+    home.mkdir()
+    state.mkdir()
+    env = {k: os.environ[k] for k in ('PATH', 'LANG', 'TZ') if k in os.environ}
+    env.update(HOME=str(home), USERPROFILE=str(home), HERMES_HOME=str(state), PYTHONPATH=str(repo))
+    result = subprocess.run(
+        [sys.executable, str(Path(__file__).parent / 'fixtures' / 'session_stop_approval_peer.py')],
+        cwd=repo, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=100, check=False)
+    assert result.returncode == 0, result.stdout + '\n' + result.stderr
+    receipt = json.loads((state / 'receipt.json').read_text())
+    assert receipt == {'command_ran': False, 'end_reason': 'cli_close', 'model_requests_after_close': 0}, receipt

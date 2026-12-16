@@ -1860,7 +1860,7 @@ Subcommands:
 | `archive` | Bulk-archive (soft-hide, no deletion) sessions matching the same filters as `prune`. Requires at least one filter. |
 | `stats` | Show session-store statistics. |
 | `rename <session-id> <title>` | Set or change a session title. |
-| `stop <session> [--yes]` | Stop one session's running turn, queued input, async subagents, background processes and waiting `async_rewake` hooks without restarting the gateway; other sessions keep running and the session stays open. By id or title; never starts a gateway. See [Sessions → Stop a Session](../user-guide/sessions.md#stop-a-session). |
+| `stop <session> [--yes]` | Stop one local session's running turn, queued input, async subagents, background processes and waiting `async_rewake` hooks without restarting the gateway; other sessions keep running and the session stays open. By id or title; never starts a gateway. See [Sessions → Stop a Session](../user-guide/sessions.md#stop-a-session). |
 | `optimize` | Reclaim disk space: merge FTS5 index segments + VACUUM. Non-destructive — no session data changes. |
 | `optimize-storage` | Migrate the full-text search index to the compact v23 external-content layout; on large databases this reclaims a large fraction of `state.db`. |
 | `repair` | Repair a malformed `state.db` schema (e.g. `table messages_fts already exists`) so hidden sessions reappear; a backup is made first. |

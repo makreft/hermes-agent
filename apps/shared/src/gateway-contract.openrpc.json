@@ -40847,13 +40847,21 @@
           "hooks": {
             "title": "Hooks",
             "type": "integer"
+          },
+          "failed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Failed",
+            "type": "array"
           }
         },
         "required": [
           "interrupted",
           "cancelled",
           "processes",
-          "hooks"
+          "hooks",
+          "failed"
         ],
         "title": "SessionStopResult",
         "type": "object"
@@ -51176,7 +51184,7 @@
     },
     {
       "name": "session.stop",
-      "summary": "Stop everything one session runs without a gateway restart: the running turn (its pending approvals with it), queued input, async delegations, background processes and waiting async_rewake hooks. The session stays open (`hermes sessions stop`).",
+      "summary": "Stop everything one session runs without a gateway restart: the running turn (its pending approvals with it), queued input, async delegations, background processes and waiting async_rewake hooks. The session stays open (`hermes sessions stop`). Local sessions only.",
       "params": [
         {
           "name": "params",

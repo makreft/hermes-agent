@@ -67,6 +67,9 @@ _runs: dict[tuple, _Run] = {}
 # (hook key, route) -> (wakes queued since the last turn of the user, the session ids it counts for)
 _streaks: dict[tuple, tuple[int, frozenset]] = {}
 _stopping: set = set()  # processes in their SIGTERM grace, so an exit can still SIGKILL them
+# Session ids a stop holds (``cancel_session(hold=True)``): no run starts for them until ``release_session``
+# or a turn of their user. The stopped turn still fires its turn-end events as it winds down.
+_held: set = set()
 _closed = False  # set by a fencing stop_all: the process is exiting
 _quiet_skips: set = set()  # hook keys whose firing under another session's binding was logged at info
 _atexit_installed = False
@@ -105,6 +108,8 @@ def _refusal(spec: Any, run: _Run, hook_key: Optional[tuple], previous: Optional
     """``(log level, why)`` ``run`` may not start; ``why`` is ``""`` when it may. Caller holds _lock."""
     if _closed:
         return logging.INFO, "the process is exiting"
+    if run.session_ids & _held:
+        return logging.INFO, "its session was stopped"
     limit = spec.max_consecutive_wakes
     if limit and _streaks.get(run.key, (0,))[0] >= limit:  # said once at info, when the checkpoint was reached
         return logging.DEBUG, "waiting at its checkpoint for the user to reply"
@@ -302,11 +307,21 @@ def cancel_hooks(hook_keys: Iterable[tuple]) -> None:
         _stop_where(lambda run: run.key[0] in keys)
 
 
-def cancel_session(session_ids: Iterable[Any]) -> int:
+def cancel_session(session_ids: Iterable[Any], *, hold: bool = False) -> int:
     """Stop every run fired for one of ``session_ids``. Ids only: a teardown can run under another
-    session's bound key (a gateway sweep), so the key would name the wrong conversation."""
+    session's bound key (a gateway sweep), so the key would name the wrong conversation. ``hold``
+    (a stopped session) also refuses every later start for them until ``release_session``."""
     ids = frozenset(str(s) for s in session_ids if s)
+    if hold:
+        with _lock:
+            _held.update(ids)
     return _stop_where(lambda run: bool(run.session_ids & ids), ids)
+
+
+def release_session(session_ids: Iterable[Any]) -> None:
+    """A stopped session is watched again (a viewer attached) or gone: its hooks may start again."""
+    with _lock:
+        _held.difference_update(str(s) for s in session_ids if s)
 
 
 def stop_all(*, fence: bool = True) -> int:
@@ -343,6 +358,7 @@ def reset_for_tests() -> None:
     stop_all()
     with _lock:
         _streaks.clear()
+        _held.clear()
         _quiet_skips.clear()
         _closed = False
 
@@ -385,6 +401,8 @@ def _on_compaction(**kwargs: Any) -> None:
                     _runs[run.key] = taken
                 else:
                     _runs[run.key] = run
+        if old in _held:
+            _held.add(new)
         for key in [key for key in _streaks if old in _streaks[key][1]]:
             streak, ids = _streaks.pop(key)
             _streaks[(key[0], new) if key[1] == old else key] = (streak, ids | {new})
@@ -403,6 +421,7 @@ def _on_turn_start(**kwargs: Any) -> None:
         return
     routes = {route[1] or route[0], route[0]}
     with _lock:
+        _held.discard(route[0])  # its user is back: a stopped session's hooks may run again
         for key in [key for key in _streaks if key[1] in routes]:
             del _streaks[key]
 

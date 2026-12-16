@@ -27,18 +27,22 @@ async def _session_id(client, name):
     return session_id, await client.rpc("session.stop", session_id=session_id)
 
 
-def _report(session_id, stopped):
+def _report(session_id, stopped) -> int:
     turn = "interrupted its running turn" if stopped["interrupted"] else "no turn was running"
     print(f"Stopped session {session_id}: {turn}; cancelled {stopped['cancelled']} queued input(s); "
           f"ended {stopped['processes']} background process(es) and {stopped['hooks']} async hook(s).")
+    if stopped["failed"]:
+        print(f"Not everything stopped: {', '.join(stopped['failed'])} failed (see the gateway log).",
+              file=sys.stderr)
+        return 1
+    return 0
 
 
 async def _stop(endpoint, name):
     from hermes_cli.gateway_client import connect_gateway
     async with connect_gateway(endpoint) as client:
         session_id, stopped = await _session_id(client, name)
-        _report(session_id, stopped)
-        return 0
+        return _report(session_id, stopped)
 
 
 def _confirm(name) -> bool:

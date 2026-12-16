@@ -428,6 +428,8 @@ def retire_live_sessions(authority, session_ids, *, require_fence=False):
     for sid in session_ids:
         # A closed session's refusal of new delegations (session_viewer_close) goes with its live state.
         allow_for_session((authority.profile_id, sid))
+        from agent.shell_hooks.rewake import release_session
+        release_session((sid,))  # and a stop's hold on its async hooks (an attach frees its tip's too)
         # So do the password managers it unlocked: this path never reaches the viewer-close settle.
         release_unlocks(sid)
         candidate = authority.sessions.pop(sid, None)

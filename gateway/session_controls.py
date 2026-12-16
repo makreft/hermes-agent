@@ -958,8 +958,14 @@ class AuthorityConnection:
         return asdict(await self.authority.interrupt(self.actor, ref, params.get('execution_generation')))
 
     async def stop(self, ref, params):
-        """``hermes sessions stop``: everything the session runs stops, the session stays open."""
+        """``hermes sessions stop``: everything the session runs stops, the session stays open. Local
+        sessions only: a messaging chat's route outlives the conversation, and its next one must not
+        inherit a stop."""
         self.authority.authorize(self.actor, ref, 'session:control')
+        from gateway.config import Platform
+        source = self.authority.sessions[ref.session_id].source
+        if source is None or source.platform != Platform.LOCAL:
+            raise RuntimeStoreError('unsupported_projection')
         from gateway.session_close_stop import stop_session
         return await stop_session(self.authority, ref.session_id, 'session_stop')
 

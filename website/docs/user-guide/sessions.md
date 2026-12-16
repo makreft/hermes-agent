@@ -551,10 +551,15 @@ When the last window of a CLI or TUI session under the gateway goes, nothing it 
 running turn is interrupted (an approval or question it was waiting on is withdrawn), queued input is
 cancelled, its async subagents are interrupted, the background processes it started are killed (also those
 started with `persist_on_release`), and its waiting [`async_rewake`](features/hooks.md#async-rewake) hooks
-end. Closing the session (exit, `/new`, a resume switch) stops it at once. A window that vanished without
-closing (a killed terminal, a dropped connection) is given `sessions.stop_on_close_grace_s` seconds (default
-`15`) to reconnect first: the TUI's reconnect backoff makes five attempts in under ten seconds. A session the
-TUI keeps in its background (the session switcher) is stopped only when the TUI itself goes. Which sessions
+end. What the interrupted turn still starts while it winds down goes too, and none of the session's
+`async_rewake` hooks starts again until a window shows it or you send it a message.
+
+Closing the session stops it at once: exit (`/exit`, or Ctrl+D, also mid-turn), `/new`, a resume switch,
+and the terminal window's close button. The close button sends the client SIGHUP, as a dropped SSH link
+does, so that stops at once too. A window that vanished without a word (a killed client, a network drop the
+client never noticed) is given `sessions.stop_on_close_grace_s` seconds (default `15`) to reconnect first:
+the TUI's reconnect backoff makes five attempts in under ten seconds. A session the TUI keeps in its
+background (the session switcher) is stopped only when the TUI itself goes. Which sessions
 this applies to is chosen by the source they were created from:
 
 ```yaml
@@ -564,11 +569,13 @@ sessions:
 ```
 
 Desktop (`gui`), ACP editors (`acp`) and `--source tool` sessions are not in the default list. A classic CLI
-suspended with Ctrl+Z cannot answer the gateway, so its session is stopped like a vanished window once the
-gateway drops the connection.
+suspended with Ctrl+Z keeps its connection, so its session is not stopped while it is suspended. After a
+gateway restart, a session in the list whose window has not come back within the grace is stopped the same
+way.
 
 To stop a session whose window is still open, or one that runs on in Desktop, `hermes sessions stop` stops
-everything one session runs, without restarting the gateway and without touching any other session: the
+everything one local session (CLI, TUI, Desktop, ACP; not a messaging chat) runs, without restarting the
+gateway and without touching any other session: the
 running turn (an approval it waits on is withdrawn), queued input, async subagents, the background processes
 it started and its waiting `async_rewake` hooks. The session stays open; its next message runs again.
 
@@ -578,7 +585,8 @@ hermes sessions stop "debugging auth flow"        # by title; asks for confirmat
 ```
 
 Without `--yes` the command asks for confirmation, and it refuses (exit code 2) when stdin is not a terminal.
-It never starts a gateway: with none running, nothing runs to stop.
+It exits with code 1 when a step did not complete (for example a background process that survived), and names
+it. It never starts a gateway: with none running, nothing runs to stop.
 
 ### Pin a Session
 

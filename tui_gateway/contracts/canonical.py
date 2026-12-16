@@ -94,12 +94,14 @@ class SessionStopResult(Result):
     cancelled: int
     processes: int
     hooks: int
+    failed: list[str]  # steps that did not complete: queue, turn, delegations, processes
 
 
 canonical_method("session.stop", params=SessionStopParams, result=SessionStopResult,
                  doc="Stop everything one session runs without a gateway restart: the running turn (its "
                      "pending approvals with it), queued input, async delegations, background processes "
-                     "and waiting async_rewake hooks. The session stays open (`hermes sessions stop`).")
+                     "and waiting async_rewake hooks. The session stays open (`hermes sessions stop`). "
+                     "Local sessions only.")
 
 
 class SessionMutateParams(Params):

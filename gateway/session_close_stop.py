@@ -19,12 +19,17 @@ A stop interrupts the running turn (its pending approvals and clarify prompts ar
 it), cancels every queued input, interrupts the session's async delegations, kills the background
 processes the session started (``persist_on_release`` ones too: closing the window is an explicit
 stop, like ``/stop``; their output is consumed so no completion wakes the session again) and ends
-its waiting ``async_rewake`` hooks. Stopped with no viewer, the session also refuses new async
+its waiting ``async_rewake`` hooks. The interrupted turn still fires its turn-end events while it winds
+down, so the session holds its hooks (none starts until a viewer attaches, it retires or its user starts a
+turn), and what that turn started is swept once more when it ends (``after_stopped_turn``). Each step runs
+even when an earlier one failed. A gateway restart arms the grace for the restored sessions that have no
+window yet. Stopped with no viewer, the session also refuses new async
 delegations until one attaches, which makes their late results notes, not turns
 (gateway/session_completion_notes, where a hook wake into a session nobody watches is a note too).
 Ending the row stays the viewer-close path's (gateway/session_viewer_close).
 """
 import asyncio
+import inspect
 import logging
 import sqlite3
 from functools import partial
@@ -82,6 +87,22 @@ async def arm_vanished_viewer_stop(authority, session_id):
         asyncio.get_running_loop(), grace, partial(_fire_close_stop, authority, session_id))
 
 
+# A client whose terminal went (its window's close button, SIGHUP, the emulator's SIGTERM) detaches with one
+# of these: it cannot tell a closed window from a dropped SSH link, the owner's config decides.
+HANGUP_REASONS = frozenset({'cli_hangup', 'tui_hangup'})
+
+
+async def hangup_detach(authority, session_id, end_reason, orphaned):
+    """``(end_reason, orphaned)`` a detach goes on with. A hangup closes a session in
+    ``sessions.stop_on_close`` (so it stops at once, as on exit); any other it only leaves, as a dropped
+    socket does (#106742: a lost terminal is a disconnect)."""
+    if end_reason not in HANGUP_REASONS:
+        return end_reason, orphaned
+    if await asyncio.to_thread(close_stop_grace, authority, session_id) is not None:
+        return end_reason, orphaned
+    return None, True
+
+
 async def stop_on_close(authority, session_id, reason):
     """A viewer closed *session_id* and no window is left: stop it now, in the background (the close
     itself does not wait for the processes to go)."""
@@ -95,6 +116,13 @@ async def stop_on_close(authority, session_id, reason):
     from gateway.session_runtime_workers import track_mutation
     # The close ends the session's async delegations itself (close_viewer_session), mid-turn too.
     track_mutation(authority, _logged_stop(authority, session_id, reason, delegations=False))
+
+
+async def arm_startup_close_stops(authority, session_ids):
+    """Boot: the restored local sessions have no window yet. Each in ``sessions.stop_on_close`` stops
+    after the grace, as after a vanished window, unless a viewer attaches first."""
+    for session_id in session_ids:
+        await arm_vanished_viewer_stop(authority, session_id)
 
 
 def cancel_close_stop(authority, session_id):
@@ -124,36 +152,77 @@ async def _logged_stop(authority, session_id, reason, *, delegations=True):
 
 async def stop_session(authority, session_id, reason, *, delegations=True):
     """Stop everything *session_id* runs: the running turn, its queue, its async delegations, its
-    background processes and its waiting ``async_rewake`` hooks. The session stays open. Returns
-    what was stopped."""
+    background processes and its waiting ``async_rewake`` hooks. The session stays open. Every step
+    runs even when an earlier one failed; ``failed`` names the steps that did not complete."""
     live = authority.sessions.get(session_id)
-    stopped = {'interrupted': False, 'cancelled': 0, 'processes': 0, 'hooks': 0}
+    stopped = {'interrupted': False, 'cancelled': 0, 'processes': 0, 'hooks': 0, 'failed': []}
     if live is None or is_history_mount(live):
         return stopped
-    unwatched = not _watched(authority, session_id)
     ref = SessionRef(authority.profile_id, session_id)
     from gateway.session_viewer_close import _physical_target
     parents = tuple(dict.fromkeys((session_id, _physical_target(authority, session_id))))
-    # The queue first, so the drain claims nothing after the Stop below settles the running turn.
-    stopped['cancelled'] = await _cancel_queued(authority, ref)
-    stopped['interrupted'] = _interrupt_running(authority, ref)
+    # The hooks first: from here on, none the winding-down turn fires starts.
+    stopped['hooks'] = _end_hooks(parents)
+    # The queue next, so the drain claims nothing after the Stop below settles the running turn.
+    stopped['cancelled'] = await _step(stopped, 'queue', partial(_cancel_queued, authority, ref), 0)
+    stopped['interrupted'] = await _step(stopped, 'turn', partial(_interrupt_running, authority, ref), False)
     if delegations:
-        _stop_delegations(authority, session_id, live.route, parents, reason, unwatched)
-    stopped['processes'] = await asyncio.to_thread(_kill_processes, live.route, parents)
-    from agent.shell_hooks.rewake import cancel_session
-    stopped['hooks'] = cancel_session(parents)
+        await _step(stopped, 'delegations', partial(_stop_delegations, authority, session_id, parents, reason), 0)
+    stopped['processes'] = await _step(stopped, 'processes', partial(_kill_processes, authority, ref), 0)
     logger.info('Session %s stopped (%s): turn interrupted=%s, %d queued input(s) cancelled, '
-                '%d background process(es) and %d async hook(s) ended', session_id, reason,
-                stopped['interrupted'], stopped['cancelled'], stopped['processes'], stopped['hooks'])
+                '%d background process(es) and %d async hook(s) ended, failed steps: %s', session_id, reason,
+                stopped['interrupted'], stopped['cancelled'], stopped['processes'], stopped['hooks'],
+                ', '.join(stopped['failed']) or 'none')
     return stopped
 
 
-def _stop_delegations(authority, session_id, route, parents, reason, unwatched):
+async def _step(stopped, name, call, default):
+    try:
+        result = call()
+        return await result if inspect.isawaitable(result) else result
+    except (RuntimeStoreError, sqlite3.Error, OSError):
+        logger.warning('Stopping a session: step %s failed', name, exc_info=True)
+        stopped['failed'].append(name)
+        return default
+
+
+async def after_stopped_turn(authority, ref, row):
+    """The drain, right after a turn ran: when it is the turn a stop interrupted, end what it still
+    started between the stop and its end (a background process, an ``async_rewake`` hook its
+    turn-end event fired), before the next input runs."""
+    if authority.stopped_turns.get(ref.session_id) != row.get('generation'):
+        return
+    del authority.stopped_turns[ref.session_id]
+    from gateway.session_viewer_close import _physical_target
+    stopped = {'failed': []}
+    killed = await _step(stopped, 'processes', partial(_kill_processes, authority, ref), 0)
+    hooks = _end_hooks(tuple(dict.fromkeys((ref.session_id, _physical_target(authority, ref.session_id)))))
+    if killed or hooks or stopped['failed']:
+        logger.info('Session %s: the stopped turn left %d background process(es) and %d async hook(s), '
+                    'ended now', ref.session_id, killed, hooks)
+
+
+def _end_hooks(parents):
+    """End the session's waiting hooks and hold it: none starts again (its interrupted turn still fires
+    its turn-end events) until a viewer attaches, it retires, or its user starts a turn."""
+    from agent.shell_hooks.rewake import cancel_session
+    return cancel_session(parents, hold=True)
+
+
+def release_stop_holds(authority, session_id):
+    """A viewer attached or the session retired: its hooks may start again."""
+    from agent.shell_hooks.rewake import release_session
+    from gateway.session_viewer_close import _physical_target
+    release_session((session_id, _physical_target(authority, session_id)))
+
+
+def _stop_delegations(authority, session_id, parents, reason):
     from tools.async_delegation import interrupt_for_session, refuse_for_session
-    if unwatched:
+    route = authority.sessions[session_id].route
+    if not _watched(authority, session_id):  # read here, with no await before the refusal
         refuse_for_session((authority.profile_id, session_id), session_key=route, parent_session_ids=parents)
-    for parent in parents:
-        interrupt_for_session(session_key=route, parent_session_id=parent, reason=f'session_stop:{reason}')
+    return sum(interrupt_for_session(session_key=route, parent_session_id=parent, reason=f'session_stop:{reason}')
+               for parent in parents)
 
 
 async def _cancel_queued(authority, ref):
@@ -179,18 +248,29 @@ def _interrupt_running(authority, ref):
     from gateway.session_managed_worker import stop_managed
     if not stop_managed(authority, ref, handle.execution_generation):
         authority.interrupt_as_owner(ref, handle.execution_generation)
+    authority.stopped_turns[ref.session_id] = handle.execution_generation
     return True
 
 
-def _kill_processes(route, owners):
-    """Blocking: kill the running background processes registered under the session's route or
-    spawned by one of its turns (``owner_task_id`` is the session id). Returns how many went."""
-    from tools.process_registry import process_registry
-    running = {}
-    queries = ([{'session_key': route}] if route else []) + [{'task_id': owner} for owner in owners if owner]
-    for query in queries:
-        for process in process_registry.list_sessions(**query):
-            if process['status'] == 'running':
-                running[process['session_id']] = process
-    results = [process_registry.kill_process(pid, source=_KILL_SOURCE, consume_output=True) for pid in running]
-    return sum(result.get('status') in {'killed', 'already_exited'} for result in results)
+async def _kill_processes(authority, ref):
+    """Kill the background processes the session owns, by the ``/stop`` rule (its route AND an owner
+    among the session, its agent and its subagents: a reused route lends nothing), the ones whose scope
+    still has to be stopped included. Raises ``OSError`` when one survived."""
+    from gateway.session_ancillary import owned_process_targets
+    try:
+        registry, targets = owned_process_targets(authority, ref,
+                                                  select=lambda p: not p.exited or p._scope_stop_pending)
+    except RuntimeStoreError as exc:
+        if exc.reason != 'stale_generation':
+            raise
+        return 0  # the route serves a newer conversation now: none of its processes are this session's
+    if not targets:
+        return 0
+
+    def kill():
+        results = [registry.kill_process(pid, source=_KILL_SOURCE, consume_output=True) for pid in targets]
+        return [r.get('status') in {'killed', 'already_exited'} and 'scope_stop_failed' not in r for r in results]
+    outcomes = await asyncio.to_thread(kill)
+    if not all(outcomes):
+        raise OSError(f'{outcomes.count(False)} of {len(outcomes)} background process(es) survived the stop')
+    return len(outcomes)

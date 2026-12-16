@@ -499,3 +499,7 @@ def recover_local_sessions(authority, *, schedule=False):
                 track_mutation(authority, settle_viewer_close(authority, sid))
         from gateway.session_viewer_close import arm_startup_orphan_closes
         arm_startup_orphan_closes(authority, orphans)
+        # No window is back yet: a stop_on_close session's restored input stops after the grace as
+        # a vanished window's does, unless one attaches first.
+        from gateway.session_close_stop import arm_startup_close_stops
+        track_mutation(authority, arm_startup_close_stops(authority, orphans))

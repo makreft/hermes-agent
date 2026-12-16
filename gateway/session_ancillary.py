@@ -272,12 +272,17 @@ def _project(authority, ref, params, kind):
 
 
 def _owned_targets(connection, ref, params, *, select):
-    """``(registry, ids)``: the session's own processes (what ``process.list`` shows) that
-    ``select(process)`` keeps; ``(None, [])`` when no process was ever registered here."""
     authority = connection.authority
     if ref.session_id not in authority.sessions:
         raise RuntimeStoreError('not_found')
     authorize(connection, ref, params, 'session:control')
+    return owned_process_targets(authority, ref, select=select)
+
+
+def owned_process_targets(authority, ref, *, select):
+    """``(registry, ids)``: the session's own processes (what ``process.list`` shows) that
+    ``select(process)`` keeps; ``(None, [])`` when no process was ever registered here. Past
+    authorization: the caller checked it, or is the owner stopping the session itself."""
     live = authority.sessions[ref.session_id]
     with live.event_stream.lock:
         _require_current_route(authority, ref)

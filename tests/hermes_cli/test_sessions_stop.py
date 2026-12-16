@@ -20,7 +20,7 @@ async def test_sessions_stop_resolves_a_title_and_never_attaches(monkeypatch, ca
     must not leave a viewer that keeps the session open). Without --yes on a non-TTY it refuses."""
     from websockets.asyncio.server import serve
 
-    stopped = {"interrupted": True, "cancelled": 2, "processes": 1, "hooks": 1}
+    stopped = {"interrupted": True, "cancelled": 2, "processes": 1, "hooks": 1, "failed": []}
     calls = []
 
     async def peer(ws):

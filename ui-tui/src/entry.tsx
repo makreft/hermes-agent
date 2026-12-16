@@ -10,6 +10,7 @@ import { DASHBOARD_TUI_MODE, NATIVE_MODE, TERMUX_TUI_MODE } from './config/env.j
 import { GatewayClient } from './gatewayClient.js'
 import { messages } from './i18n/runtime.js'
 import { setupGracefulExit } from './lib/gracefulExit.js'
+import { hangUp, HANGUP_SIGNALS } from './lib/hangupClose.js'
 import { formatBytes, type HeapDumpResult, performHeapDump } from './lib/memory.js'
 import { type MemorySnapshot, startMemoryMonitor } from './lib/memoryMonitor.js'
 import { openExternalUrl } from './lib/openExternalUrl.js'
@@ -69,11 +70,16 @@ const dumpNotice = (snap: MemorySnapshot, dump: HeapDumpResult | null) =>
   )}\n`
 
 let consecutiveDeadStreamErrors = 0
+let hungUp = false
 
 setupGracefulExit({
   cleanups: [
-    () => {
+    async () => {
       resetTerminalModes()
+
+      if (hungUp) {
+        await hangUp()
+      }
 
       return gw.kill('graceful-exit-cleanup')
     }
@@ -109,6 +115,7 @@ setupGracefulExit({
     }
   },
   onSignal: signal => {
+    hungUp = HANGUP_SIGNALS.has(signal)
     // The next line in the crash log is the child's `=== SIGTERM received ===`
     // (gw.kill forwards SIGTERM regardless of which signal hit us) — this is
     // what tells SIGHUP (terminal/SSH dropped) apart from a real SIGTERM.
