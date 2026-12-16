@@ -19,7 +19,8 @@ Guards, each answering a way a waiting hook goes wrong:
   until the user replies, so whatever it waits on stays at its source. A run already waiting at the
   checkpoint still delivers what it took (at most one per hook and session). A hook that re-fires on a
   condition the model does not clear, or two agents waking each other, cannot run on unattended.
-- Runs stop without waking when their session is finalized, reset or left (``cancel_session``), when
+- Runs stop without waking when their session is finalized, reset, left or stopped (its last gateway
+  window closed, ``hermes sessions stop``: ``cancel_session``), when
   the hook is removed or revoked, and on every exit path (``stop_all``: ``atexit`` and the hard-exit sweep
   ``kill_live_foreground_processes`` the gateway, CLI and TUI already run before ``os._exit``).
 - No run starts once a path about to ``os._exit`` has swept them (``stop_all(fence=True)``): a turn

@@ -545,6 +545,41 @@ Without `--yes` the command asks for confirmation, and it refuses (exit code 2) 
 The lost input stays in the transcript. Some of its actions may already have run, so check their effects before
 you resend it. Inputs queued behind it run once it is discarded.
 
+### Stop a Session
+
+When the last window of a CLI or TUI session under the gateway goes, nothing it started keeps running: the
+running turn is interrupted (an approval or question it was waiting on is withdrawn), queued input is
+cancelled, its async subagents are interrupted, the background processes it started are killed (also those
+started with `persist_on_release`), and its waiting [`async_rewake`](features/hooks.md#async-rewake) hooks
+end. Closing the session (exit, `/new`, a resume switch) stops it at once. A window that vanished without
+closing (a killed terminal, a dropped connection) is given `sessions.stop_on_close_grace_s` seconds (default
+`15`) to reconnect first: the TUI's reconnect backoff makes five attempts in under ten seconds. A session the
+TUI keeps in its background (the session switcher) is stopped only when the TUI itself goes. Which sessions
+this applies to is chosen by the source they were created from:
+
+```yaml
+sessions:
+  stop_on_close: [cli, tui, oneshot]   # default; [] keeps a closed session's turn running
+  stop_on_close_grace_s: 15
+```
+
+Desktop (`gui`), ACP editors (`acp`) and `--source tool` sessions are not in the default list. A classic CLI
+suspended with Ctrl+Z cannot answer the gateway, so its session is stopped like a vanished window once the
+gateway drops the connection.
+
+To stop a session whose window is still open, or one that runs on in Desktop, `hermes sessions stop` stops
+everything one session runs, without restarting the gateway and without touching any other session: the
+running turn (an approval it waits on is withdrawn), queued input, async subagents, the background processes
+it started and its waiting `async_rewake` hooks. The session stays open; its next message runs again.
+
+```bash
+hermes sessions stop 20250305_091523_a1b2c3d4 --yes
+hermes sessions stop "debugging auth flow"        # by title; asks for confirmation
+```
+
+Without `--yes` the command asks for confirmation, and it refuses (exit code 2) when stdin is not a terminal.
+It never starts a gateway: with none running, nothing runs to stop.
+
 ### Pin a Session
 
 Pinning sets a durable "keep" flag: pinned sessions are exempt from the
@@ -1249,11 +1284,12 @@ or a gateway stop or restart while it was open) is ended by the gateway
 sooner than 6 hours after its last activity, since an idle classic CLI only
 reconnects when you next use it). While `orphan_end_grace_s` is unset, the
 legacy `dashboard.ws_orphan_reap_grace_s: 0` turns this off, and
-`dashboard.startup_orphan_sweep: false` turns off the after-restart end. A turn
-still running keeps running, and the session ends once it settles; one paused on
-an interrupted turn stays open until you Discard it. A viewer that reconnects
-within the grace keeps the session open. Ending is non-destructive: the session
-stays resumable, and its next message reopens it on the same id.
+`dashboard.startup_orphan_sweep: false` turns off the after-restart end. The
+session ends once its turn settles (a CLI or TUI session's work is stopped
+first, see [Stop a Session](#stop-a-session)); one paused on an interrupted turn stays open
+until you Discard it. A viewer that reconnects within the grace keeps the
+session open. Ending is non-destructive: the session stays resumable, and its
+next message reopens it on the same id.
 
 ### Oversized-Transcript Guards
 

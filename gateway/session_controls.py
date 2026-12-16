@@ -99,7 +99,7 @@ _PROFILE_IMPLICIT = frozenset({'session.create', 'session.list', 'session.info',
                                'prompt.submit', 'prompt.receipt', 'prompt.cancel', 'prompt.resolve_unknown',
                                'prompt.steer_queued', 'prompt.replace_queued',
                                'session.interrupt', 'session.events.since', 'session.mutate', 'session.stats',
-                               'session.account_usage',
+                               'session.account_usage', 'session.stop',
                                'approval.respond', 'clarify.respond'})
 
 
@@ -242,7 +242,7 @@ class AuthorityConnection:
                     'prompt.receipt': self.receipt, 'prompt.cancel': self.cancel,
                     'prompt.resolve_unknown': self.resolve_unknown,
                     'session.interrupt': self.interrupt, 'session.events.since': self.events_since,
-                    'approval.respond': self.respond, 'clarify.respond': self.respond_clarify}
+                    'session.stop': self.stop, 'approval.respond': self.respond, 'clarify.respond': self.respond_clarify}
         from gateway.session_busy_controls import handlers as busy_handlers
         handlers.update(busy_handlers(self))
         from gateway.session_queued_controls import handlers as queued_handlers
@@ -956,6 +956,12 @@ class AuthorityConnection:
         if interrupt_managed(self.authority, self.actor, ref, params.get('execution_generation')):
             return asdict(self.authority._handle(ref))
         return asdict(await self.authority.interrupt(self.actor, ref, params.get('execution_generation')))
+
+    async def stop(self, ref, params):
+        """``hermes sessions stop``: everything the session runs stops, the session stays open."""
+        self.authority.authorize(self.actor, ref, 'session:control')
+        from gateway.session_close_stop import stop_session
+        return await stop_session(self.authority, ref.session_id, 'session_stop')
 
     def _resolve_response(self, frame):
         from gateway.session_server_requests import may_settle, resolve

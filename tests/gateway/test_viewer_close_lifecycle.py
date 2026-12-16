@@ -7,6 +7,7 @@ nothing ran until idle eviction; and a close sent while a turn was live left ``e
 """
 import asyncio
 import threading
+from pathlib import Path
 from types import MethodType, SimpleNamespace
 
 import pytest
@@ -56,6 +57,12 @@ async def _call(conn, method, **params):
     reply = await conn.dispatch({'id': 1, 'method': method, 'params': params})
     assert 'result' in reply, reply
     return reply['result']
+
+
+def _keep_work_on_close(authority):
+    """Opt out of ``sessions.stop_on_close``: a close that lands while input is still queued waits for the
+    FIFO's idle point (the default stops that input, gateway/session_close_stop)."""
+    (Path(authority.db.db_path).parent / 'config.yaml').write_text('sessions:\n  stop_on_close: []\n')
 
 
 async def _open(db, authority, tmp_path):
@@ -113,6 +120,7 @@ async def test_close_while_a_turn_is_queued_completes_when_the_fifo_goes_idle(tm
     from hermes_state_runtime import admit_session_input, cancel_session_input
 
     db, authority, calls = await _owner(tmp_path, monkeypatch)
+    _keep_work_on_close(authority)
     viewer, subscription = await _open(db, authority, tmp_path)
     row = admit_session_input(db, epoch=authority.epoch, principal_id='native', session_id='chat',
                               request_id='r1', payload={'text': 'still running'})
@@ -136,6 +144,7 @@ async def test_a_turn_queued_during_a_slow_finalize_starts_after_it(tmp_path, mo
     from hermes_state_runtime import admit_session_input
 
     db, authority, _calls = await _owner(tmp_path, monkeypatch)
+    _keep_work_on_close(authority)
     viewer, subscription = await _open(db, authority, tmp_path)
     executed, finalizing, release = [], asyncio.Event(), asyncio.Event()
 
@@ -259,6 +268,7 @@ async def test_input_admitted_during_the_stamp_defers_the_close_to_the_idle_poin
     from hermes_state_runtime import admit_session_input, cancel_session_input
 
     db, authority, calls = await _owner(tmp_path, monkeypatch)
+    _keep_work_on_close(authority)
     viewer, subscription = await _open(db, authority, tmp_path)
     entered, release = _gate_stamp(monkeypatch)
 
@@ -329,6 +339,7 @@ async def test_a_close_pending_at_gateway_stop_completes_after_restart(tmp_path,
     from hermes_state_runtime import admit_session_input, cancel_session_input
 
     db, authority, _calls = await _owner(tmp_path, monkeypatch)
+    _keep_work_on_close(authority)
     viewer, subscription = await _open(db, authority, tmp_path)
     row = admit_session_input(db, epoch=authority.epoch, principal_id='native', session_id='chat',
                               request_id='r1', payload={'text': 'mid-turn'})
@@ -352,6 +363,7 @@ async def test_a_viewer_reattaching_cancels_the_persisted_close(tmp_path, monkey
     from hermes_state_runtime import admit_session_input, cancel_session_input
 
     db, authority, _calls = await _owner(tmp_path, monkeypatch)
+    _keep_work_on_close(authority)
     viewer, subscription = await _open(db, authority, tmp_path)
     row = admit_session_input(db, epoch=authority.epoch, principal_id='native', session_id='chat',
                               request_id='r1', payload={'text': 'mid-turn'})
@@ -395,6 +407,7 @@ async def test_a_cancelled_older_close_keeps_the_newer_close_durable(tmp_path, m
     from hermes_state_runtime import admit_session_input, cancel_session_input
 
     db, authority, _calls = await _owner(tmp_path, monkeypatch)
+    _keep_work_on_close(authority)
     viewer, subscription = await _open(db, authority, tmp_path)
     row = admit_session_input(db, epoch=authority.epoch, principal_id='native', session_id='chat',
                               request_id='r1', payload={'text': 'mid-turn'})
@@ -452,6 +465,7 @@ async def test_a_reattach_during_the_close_write_cancels_it_durably(tmp_path, mo
     from hermes_state_runtime import admit_session_input, cancel_session_input
 
     db, authority, calls = await _owner(tmp_path, monkeypatch)
+    _keep_work_on_close(authority)
     viewer, subscription = await _open(db, authority, tmp_path)
     row = admit_session_input(db, epoch=authority.epoch, principal_id='native', session_id='chat',
                               request_id='r1', payload={'text': 'mid-turn'})
@@ -494,6 +508,7 @@ async def _hard_killed_mid_turn(tmp_path, monkeypatch):
     from hermes_state_runtime import admit_session_input, claim_session_input
 
     db, authority, _calls = await _owner(tmp_path, monkeypatch)
+    _keep_work_on_close(authority)
     viewer, subscription = await _open(db, authority, tmp_path)
     admit_session_input(db, epoch=authority.epoch, principal_id='native', session_id='chat',
                         request_id='r1', payload={'text': 'mid-turn'})

@@ -24,9 +24,10 @@ spend that limit: successful results and process exits, whatever their exit code
 import json
 from functools import partial
 
-# ``_completion_delivery_identity`` kinds: an async delegation's result, a background process's exit
-# and its watch-pattern notices.
-_NOTED_PRODUCERS = frozenset({'async_delegation', 'completion', 'watch_match', 'watch_disabled'})
+# ``_completion_delivery_identity`` kinds: an async delegation's result, a background process's exit,
+# its watch-pattern notices, and an ``async_rewake`` shell hook's wake (never a resume: a hook wakes a
+# session nobody is watching only into a note, so a closed window starts no model call).
+_NOTED_PRODUCERS = frozenset({'async_delegation', 'completion', 'watch_match', 'watch_disabled', 'hook_wake'})
 # A cron result for a local chat (``session_cron.deliver_to_local_chat``) is finished text: a note
 # with or without a viewer, since a turn over it would only spend a model call (#143547 CRON-11).
 _ALWAYS_NOTED = frozenset({'cron'})

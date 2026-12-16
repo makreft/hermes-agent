@@ -16,7 +16,8 @@ from tests.waiting import async_wait_until
 def probe(base, source):
     restart = source == 'restart'
     watch = source == 'watch'
-    source = 'gui' if restart or watch else source
+    stop = source == 'stop'
+    source = 'gui' if restart or watch else 'tui' if stop else source
     root = Path(__file__).resolve().parents[3]
     home, user = base / 'state', base / 'user'
     home.mkdir(); user.mkdir()
@@ -30,7 +31,10 @@ def probe(base, source):
     cfg = {'gateway': {'multiplex_profiles': False},
         'model': {'provider': 'custom', 'default': 'local-fixture', 'base_url': url},
         'terminal': {'cwd': str(home)}, 'approvals': {'mode': 'off'},
-        'auxiliary': {'title_generation': {'enabled': False}}}
+        'auxiliary': {'title_generation': {'enabled': False}},
+        # ``stop``: closing the last window stops the session's work (a 1 s grace keeps the probe short);
+        # every other mode proves what an unviewed session does when its work goes on (``stop_on_close: []``).
+        'sessions': {'stop_on_close_grace_s': 1} if stop else {'stop_on_close': []}}
     (home / 'config.yaml').write_text(json.dumps(cfg))
     env = {k: os.environ[k] for k in ('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED') if k in os.environ}
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
@@ -99,6 +103,21 @@ def probe(base, source):
         assert len(prefixes) == 1, 'the note changed the cached system prefix'
         return {'source': source, 'ledger': rows(), 'note': found, 'observer_closed_before_completion': True}
 
+    async def stopped():
+        # The last window closed mid model call, its background process still waiting: after the grace the turn
+        # is interrupted, the human follower cancelled and the process killed, so its exit never resumes the
+        # session and the model is never called again.
+        calls = len(model.requests)
+        await wait(lambda: all(r['status'] == 'terminal' for r in rows()))
+        outcomes = {r['request_id']: r['outcome'] for r in rows()}
+        assert outcomes['held'] != 'completed' and outcomes['follower'] == 'cancelled', rows()
+        model.gate.touch()  # a process still alive would now print and exit
+        model.release.set()
+        await asyncio.sleep(8)  # health: allow HX013 -- proves no completion, turn or model call arrives
+        assert not any(r['principal_id'].startswith('automation:') for r in rows()), rows()
+        assert len(model.requests) == calls and not notes(), 'a stopped session ran on'
+        return {'source': source, 'ledger': rows(), 'stopped_on_close': True}
+
     async def run(desc):
         async with websocket(home, desc) as ws:
             result = await rpc(ws, 'session.create', request_id='automation', source=source,
@@ -120,6 +139,8 @@ def probe(base, source):
             assert await asyncio.to_thread(model.blocked.wait, 20)
             await submit('follower', 'HUMAN_FIFO_FOLLOWER')
         # Last observer closes while owner remains in a model call.
+        if stop:
+            return await stopped()
         model.gate.touch()
         return await unviewed(desc, sid)
 

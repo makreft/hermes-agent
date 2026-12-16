@@ -190,6 +190,8 @@ class SessionAuthority:
         # (gateway/session_viewer_close); a viewer attaching again cancels it.
         self.pending_closes = {}
         self.orphan_closes = {}  # session id -> grace timer of a session left with no viewer, never closed
+        # session id -> grace timer of the stop a vanished last viewer arms (gateway/session_close_stop)
+        self.close_stops = {}
         # Logical owner rotated away by the exhaustion auto-reset -> its session key: an admission
         # that reserved it before the rotation commits on that key's current route instead.
         self.rotated_owners = {}
@@ -384,6 +386,8 @@ class SessionAuthority:
             self.pending_closes.pop(ref.session_id, None)
             from gateway.session_viewer_close import cancel_orphan_close
             cancel_orphan_close(self, ref.session_id)
+            from gateway.session_close_stop import cancel_close_stop
+            cancel_close_stop(self, ref.session_id)  # a viewer is back before its grace ran out
             from tools.async_delegation import allow_for_session
             allow_for_session((self.profile_id, ref.session_id))  # a closed session's work may start again
             transport = self.events.get(actor.transport_id)
@@ -805,7 +809,11 @@ class SessionAuthority:
         return self._receipt(row)
 
     async def cancel_queued(self, actor, ref, admission_id):
-        before = await self.receipt(actor, ref, admission_id)
+        return await self.cancel_queued_as_owner(ref, admission_id, await self.receipt(actor, ref, admission_id))
+
+    async def cancel_queued_as_owner(self, ref, admission_id, before):
+        """``cancel_queued`` past authorization (*before*: the admission's receipt): also the owner's own
+        call when a session is stopped (gateway/session_close_stop)."""
         from gateway.session_runtime_workers import track_mutation
         # Write off the shared loop; commit and observer settlement are one tracked task the
         # caller cannot cancel between (an exact retry still pays a left-over obligation).
@@ -944,6 +952,11 @@ class SessionAuthority:
 
     async def interrupt(self, actor, ref, generation):
         self.authorize(actor, ref, 'session:control')
+        return self.interrupt_as_owner(ref, generation)
+
+    def interrupt_as_owner(self, ref, generation):
+        """``interrupt`` past authorization: also the owner's own Stop when a session is stopped
+        (its last viewer closed, or ``session.stop``; gateway/session_close_stop)."""
         handle = self._handle(ref)
         if handle.execution_generation != generation:
             raise RuntimeStoreError('stale_generation')
