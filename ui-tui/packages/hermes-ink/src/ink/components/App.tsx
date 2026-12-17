@@ -814,6 +814,22 @@ function processKeysInBatch(app: App, items: ParsedInput[], _unused1: undefined,
   }
 }
 
+/**
+ * Copy-on-select: a finished drag or multi-click selection lands on the
+ * clipboard automatically (mark == copy, like Claude Code). Plain clicks
+ * leave hasSelection false and skip. Uses the no-clear copy so the highlight
+ * stays until the next click, and is silent on failure: clipboard-tool
+ * problems surface via the hotkey copy path instead.
+ */
+function copyOnSelect(
+  sel: SelectionState,
+  props: { getSelectedText: () => string; onCopySelectionNoClear: () => Promise<string> }
+): void {
+  if (hasSelection(sel) && props.getSelectedText()) {
+    void props.onCopySelectionNoClear().catch(() => {})
+  }
+}
+
 /** Exported for testing. Mutates app.props.selection and click/hover state. */
 export function handleMouseEvent(app: App, m: ParsedMouse): void {
   const sel = app.props.selection
@@ -845,6 +861,7 @@ export function handleMouseEvent(app: App, m: ParsedMouse): void {
       // `focus-events on` is set, so this is the more reliable signal.
       if (sel.isDragging) {
         finishSelection(sel)
+        copyOnSelect(sel, app.props)
         app.props.onSelectionChange()
       }
 
@@ -918,6 +935,7 @@ export function handleMouseEvent(app: App, m: ParsedMouse): void {
     // hit the no-button-motion recovery above instead, so this is rare.
     if (sel.isDragging) {
       finishSelection(sel)
+      copyOnSelect(sel, app.props)
       app.props.onSelectionChange()
     }
 
@@ -998,6 +1016,7 @@ export function handleMouseEvent(app: App, m: ParsedMouse): void {
   }
 
   finishSelection(sel)
+  copyOnSelect(sel, app.props)
 
   // NOTE: unlike the old release-based detection we do NOT reset clickCount
   // on release-after-drag. This aligns with NSEvent.clickCount semantics:
