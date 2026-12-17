@@ -1114,7 +1114,8 @@ class CLITuiMixin:
 
     def _tui_handle_ctrl_d(self, event):
         """Ctrl+D deletes under the cursor (readline); exits only on empty input (pending images count),
-        like bash/zsh. Mid-turn it detaches: the gateway finishes the turn, Ctrl+C stops it (LC-6b)."""
+        like bash/zsh. Mid-turn it closes without interrupting here: the gateway stops the turn of a
+        session in ``sessions.stop_on_close`` and finishes any other (LC-6b)."""
         buf = event.app.current_buffer
         if buf.text:
             buf.delete()

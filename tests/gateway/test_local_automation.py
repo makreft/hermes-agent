@@ -20,7 +20,13 @@ def _probe(tmp_path, source):
 
 @pytest.mark.parametrize('source', ['cli', 'tui', 'gui'])
 def test_local_completion_without_an_observer_resumes_the_parent(tmp_path, source):
-    _probe(tmp_path, source)  # a process exit runs one turn with no viewer; the next turn sees it
+    # With the work kept on close (``sessions.stop_on_close: []``; ``gui`` is not in the default list), a process
+    # exit runs one turn with no viewer; the next turn sees it.
+    _probe(tmp_path, source)
+
+
+def test_closing_the_last_window_stops_the_turn_and_its_process(tmp_path):
+    _probe(tmp_path, 'stop')  # the default for a TUI session: nothing it started runs on
 
 
 def test_local_watch_match_without_an_observer_is_a_note(tmp_path):

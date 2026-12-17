@@ -2216,13 +2216,12 @@ DEFAULT_CONFIG = {
     # Automatic cleanup of ~/.hermes/state.db, which otherwise grows without bound and slows FTS5
     # inserts, /resume listing, and insights queries.
     "sessions": {
-        # Prune ENDED sessions inactive for retention_days (activity = freshest of live activity /
-        # latest message / creation) about once per min_interval_hours at CLI/gateway/cron startup.
-        # Open, pinned, or mid-turn sessions are never deleted; stale automation sessions whose
-        # process died are *closed*, then get a full retention window before removal.
-        # Off by default (deleting history is opt-in). While the user's config.yaml has no
-        # auto_prune key, every surface asks once the disk holding state.db runs low
-        # (hermes_cli/prune_advisor.py); either answer writes the key and ends the question.
+        # Prune ENDED sessions inactive for retention_days (activity = freshest of live activity / latest message /
+        # creation) about once per min_interval_hours at CLI/gateway/cron startup. Open, pinned, or mid-turn sessions
+        # are never deleted; stale automation sessions whose process died are *closed*, then get a full retention
+        # window before removal. Off by default (deleting history is opt-in). While the user's config.yaml has no
+        # auto_prune key, every surface asks once the disk holding state.db runs low (hermes_cli/prune_advisor.py);
+        # either answer writes the key and ends the question.
         "auto_prune": False,
         # Inactive days of ended-session history to keep (= `hermes sessions prune`).
         "retention_days": 90,
@@ -2239,8 +2238,7 @@ DEFAULT_CONFIG = {
         "vacuum_after_prune": True,
         # Minimum days between VACUUM rewrites; pruning keeps its normal cadence.
         "min_vacuum_interval_days": 30,
-        # Minimum hours between auto-maintenance runs (tracked in state.db state_meta, shared across
-        # processes).
+        # Minimum hours between auto-maintenance runs (tracked in state.db state_meta, shared across processes).
         "min_interval_hours": 24,
 
         # Notice about the compact FTS layout (reclaims ~60%+ of state.db). OPT-IN: legacy indexes
@@ -2249,13 +2247,11 @@ DEFAULT_CONFIG = {
         # legacy index is detected (a later layout change gets a rebuild notice without a size estimate);
         # require = the same notices worded as REQUIRED (tooling may gate on it); off = none.
         "fts_optimize_notice": "advise",
-        # Slow session-search threshold (ms): searches at/above it log one INFO line with the
-        # routing path (fts5 / trigram / like_scan). 0 logs every search. Bridged to
-        # HERMES_SEARCH_SLOW_MS.
+        # Slow session-search threshold (ms): searches at/above it log one INFO line with the routing path (fts5 /
+        # trigram / like_scan). 0 logs every search. Bridged to HERMES_SEARCH_SLOW_MS.
         "search_slow_ms": 1000,
-        # Transcript guards (a runaway 100k+ row session can exhaust memory when materialized at
-        # once; 0 disables). Max active messages (across the compression lineage) for interactive
-        # resume.
+        # Transcript guards (a runaway 100k+ row session can exhaust memory when materialized at once; 0 disables).
+        # Max active messages (across the compression lineage) for interactive resume.
         "max_resume_messages": 20000,
         # Max active messages per session for in-memory export (`hermes sessions export`); checked
         # per session, so full-DB backups of small sessions work.
@@ -2263,6 +2259,10 @@ DEFAULT_CONFIG = {
         # Seconds before a local session with no viewer is ended (resumable) once its turn settles; 0 = never; after a
         # restart also >= 6h idle. Unset: dashboard.ws_orphan_reap_grace_s: 0 / startup_orphan_sweep: false opt out.
         "orphan_end_grace_s": 300.0,
+        # Local sources whose turn, queue, subagents, background processes and async hooks stop when the last window
+        # closes ([] = never); a vanished window may reconnect within the grace (TUI: 5 redials in under 10 s).
+        "stop_on_close": ["cli", "tui", "oneshot"],
+        "stop_on_close_grace_s": 15.0,
     },
     # First-touch onboarding hints (agent/onboarding.py), each latched under `seen` once shown.
     "onboarding": {

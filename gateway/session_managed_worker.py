@@ -366,10 +366,18 @@ class ManagedWorker:
 
 
 def interrupt_managed(authority, actor, ref, generation):
+    if getattr(authority, '_managed_workers', {}).get(ref.session_id) is None:
+        return False
+    authority.authorize(actor, ref, 'session:control')
+    return stop_managed(authority, ref, generation)
+
+
+def stop_managed(authority, ref, generation):
+    """Stop *generation* in the session's managed worker, past authorization (the owner's own stop,
+    gateway/session_close_stop). False when the session runs in no managed worker."""
     worker = getattr(authority, '_managed_workers', {}).get(ref.session_id)
     if worker is None:
         return False
-    authority.authorize(actor, ref, 'session:control')
     authority.check_approval_generation(ref.session_id, generation)
     worker.control({'type': 'stop'})
     return True

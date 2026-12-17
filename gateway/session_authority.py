@@ -190,6 +190,12 @@ class SessionAuthority:
         # (gateway/session_viewer_close); a viewer attaching again cancels it.
         self.pending_closes = {}
         self.orphan_closes = {}  # session id -> grace timer of a session left with no viewer, never closed
+        # session id -> grace timer of the stop a vanished last viewer arms (gateway/session_close_stop)
+        self.close_stops = {}
+        # session id -> generation of the turn a stop interrupted, swept once more when it ends
+        self.stopped_turns = {}
+        # Restored at boot with queued input and no window yet: drained when one attaches (session_close_stop)
+        self.parked_restores = set()
         # Logical owner rotated away by the exhaustion auto-reset -> its session key: an admission
         # that reserved it before the rotation commits on that key's current route instead.
         self.rotated_owners = {}
@@ -384,6 +390,9 @@ class SessionAuthority:
             self.pending_closes.pop(ref.session_id, None)
             from gateway.session_viewer_close import cancel_orphan_close
             cancel_orphan_close(self, ref.session_id)
+            from gateway.session_close_stop import cancel_close_stop, release_stop_holds
+            cancel_close_stop(self, ref.session_id)  # a viewer is back before its grace ran out
+            release_stop_holds(self, ref.session_id)  # and its hooks may wake it again
             from tools.async_delegation import allow_for_session
             allow_for_session((self.profile_id, ref.session_id))  # a closed session's work may start again
             transport = self.events.get(actor.transport_id)
@@ -402,6 +411,8 @@ class SessionAuthority:
             snapshot = SubscriptionSnapshot(subscription, handle, epoch, sequence, history,
                                         tuple(self._pending_receipt(r) for r in pending_rows(self, ref)), prompts,
                                         transcript_target=target)
+        from gateway.session_close_stop import drain_parked_restore
+        drain_parked_restore(self, ref)  # input restored at boot runs now that someone watches
         from gateway.session_viewer_close import cancel_persisted_close
         await asyncio.to_thread(cancel_persisted_close, self, ref.session_id)  # the viewer cancels it
         from gateway.session_deferred_pick import reask_on_attach
@@ -432,6 +443,8 @@ class SessionAuthority:
                         await asyncio.to_thread(release_editor_mcp, self, [session_id])
                     finally:
                         live.detaching -= 1
+                    from gateway.session_close_stop import hangup_detach
+                    end_reason, orphaned = await hangup_detach(self, session_id, end_reason, orphaned)
                     if end_reason:
                         from gateway.session_viewer_close import close_viewer_session
                         await close_viewer_session(self, session_id, end_reason)
@@ -487,6 +500,8 @@ class SessionAuthority:
         wake_bot_receipts(self, ref.session_id)
 
     def _schedule(self, ref):
+        if ref.session_id in self.parked_restores:
+            return  # restored at boot with no window yet: its FIFO waits for one (session_close_stop)
         from gateway.session_retirement import restore_retired
         restore_retired(self, ref.session_id)
         live = self.sessions[ref.session_id]
@@ -805,7 +820,11 @@ class SessionAuthority:
         return self._receipt(row)
 
     async def cancel_queued(self, actor, ref, admission_id):
-        before = await self.receipt(actor, ref, admission_id)
+        return await self.cancel_queued_as_owner(ref, admission_id, await self.receipt(actor, ref, admission_id))
+
+    async def cancel_queued_as_owner(self, ref, admission_id, before):
+        """``cancel_queued`` past authorization (*before*: the admission's receipt): also the owner's own
+        call when a session is stopped (gateway/session_close_stop)."""
         from gateway.session_runtime_workers import track_mutation
         # Write off the shared loop; commit and observer settlement are one tracked task the
         # caller cannot cancel between (an exact retry still pays a left-over obligation).
@@ -944,6 +963,11 @@ class SessionAuthority:
 
     async def interrupt(self, actor, ref, generation):
         self.authorize(actor, ref, 'session:control')
+        return self.interrupt_as_owner(ref, generation)
+
+    def interrupt_as_owner(self, ref, generation):
+        """``interrupt`` past authorization: also the owner's own Stop when a session is stopped
+        (its last viewer closed, or ``session.stop``; gateway/session_close_stop)."""
         handle = self._handle(ref)
         if handle.execution_generation != generation:
             raise RuntimeStoreError('stale_generation')
@@ -1364,9 +1388,12 @@ class SessionAuthority:
                 return
             admission_id = row['admission_id']
             from gateway.run_plugin_injection import admission_turn_scope
+            from gateway.session_close_stop import sweep_after_stopped_turn
             try:
+                # What a stopped turn started while winding down goes when it ends, however it ends.
                 with admission_turn_scope(self, ref, live, row):
-                    response, outcome = await self._execute_claimed(ref, live, row)
+                    async with sweep_after_stopped_turn(self, ref, row):
+                        response, outcome = await self._execute_claimed(ref, live, row)
                 if outcome == 'settled_unknown':
                     self.deferred_resets.pop(live.route, None)  # no settlement follows, as below
                     continue

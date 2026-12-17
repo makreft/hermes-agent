@@ -16,7 +16,9 @@ A result the parent carries on from (``resumes_parent``: an async delegation's f
 background process's exit) runs as a turn with no viewer too. A viewer going away is not the user
 ending the work: a laptop asleep, a dropped socket or a closed browser tab leaves the session's plan
 mid-flight, and the parent dispatched that work to carry on when it finished. Only a chat the user
-closed (exit, /new, a resume or branch switch) keeps its results as notes. An async delegation whose
+closed (exit, /new, a resume or branch switch) keeps its results as notes. A session in
+``sessions.stop_on_close`` whose last window went has that work stopped (gateway/session_close_stop),
+so little is left to resume; an ``async_rewake`` hook's wake is never a resume. An async delegation whose
 final result has a failed child (``wakes_parent``) is a resume too, bounded: at most
 ``UNATTENDED_WAKE_LIMIT`` failed-result wakes in a row while nobody watches. Only failed delegations
 spend that limit: successful results and process exits, whatever their exit code, are not counted.
@@ -24,9 +26,10 @@ spend that limit: successful results and process exits, whatever their exit code
 import json
 from functools import partial
 
-# ``_completion_delivery_identity`` kinds: an async delegation's result, a background process's exit
-# and its watch-pattern notices.
-_NOTED_PRODUCERS = frozenset({'async_delegation', 'completion', 'watch_match', 'watch_disabled'})
+# ``_completion_delivery_identity`` kinds: an async delegation's result, a background process's exit,
+# its watch-pattern notices, and an ``async_rewake`` shell hook's wake (never a resume: a hook wakes a
+# session nobody is watching only into a note, so a closed window starts no model call).
+_NOTED_PRODUCERS = frozenset({'async_delegation', 'completion', 'watch_match', 'watch_disabled', 'hook_wake'})
 # A cron result for a local chat (``session_cron.deliver_to_local_chat``) is finished text: a note
 # with or without a viewer, since a turn over it would only spend a model call (#143547 CRON-11).
 _ALWAYS_NOTED = frozenset({'cron'})

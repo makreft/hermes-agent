@@ -40814,6 +40814,58 @@
         "title": "SessionStatusResult",
         "type": "object"
       },
+      "SessionStopParams": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "SessionStopParams",
+        "type": "object"
+      },
+      "SessionStopResult": {
+        "additionalProperties": false,
+        "description": "What ``gateway/session_close_stop.py::stop_session`` stopped.",
+        "properties": {
+          "interrupted": {
+            "title": "Interrupted",
+            "type": "boolean"
+          },
+          "cancelled": {
+            "title": "Cancelled",
+            "type": "integer"
+          },
+          "processes": {
+            "title": "Processes",
+            "type": "integer"
+          },
+          "hooks": {
+            "title": "Hooks",
+            "type": "integer"
+          },
+          "failed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Failed",
+            "type": "array"
+          }
+        },
+        "required": [
+          "interrupted",
+          "cancelled",
+          "processes",
+          "hooks",
+          "failed"
+        ],
+        "title": "SessionStopResult",
+        "type": "object"
+      },
       "SessionTitleParams": {
         "additionalProperties": false,
         "properties": {
@@ -51127,6 +51179,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/CanonicalCorrectionResult"
+        }
+      }
+    },
+    {
+      "name": "session.stop",
+      "summary": "Stop everything one session runs without a gateway restart: the running turn (its pending approvals with it), queued input, async delegations, background processes and waiting async_rewake hooks. The session stays open (`hermes sessions stop`). Local sessions only.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/SessionStopParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/SessionStopResult"
         }
       }
     },

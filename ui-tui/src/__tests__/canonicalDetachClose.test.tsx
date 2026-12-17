@@ -119,3 +119,15 @@ it('exit closes every held view with tui_shutdown', async () => {
     f.cleanup()
   }
 })
+
+it('a lost terminal hangs up every held view with tui_hangup, so the owner decides', async () => {
+  const f = fixture()
+
+  try {
+    await f.initial()
+    await f.lifecycle().closeForHangup()
+    expect(detaches(f.request)).toEqual([{ session_id: 'x', subscription_id: 'sub-1', end_reason: 'tui_hangup' }])
+  } finally {
+    f.cleanup()
+  }
+})

@@ -270,6 +270,7 @@ def _handler_for(server: FakeLLMServer) -> type[BaseHTTPRequestHandler]:
                 "headers": {k.lower(): v for k, v in self.headers.items()},
                 "body": body,
                 "t": time.time(),
+                "peer": self.client_address,  # the client's (host, port): which connection carried it
             }
             with server._lock:
                 server.requests.append(record)

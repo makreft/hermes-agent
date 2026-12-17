@@ -78,6 +78,8 @@ class _PendingClose:
 
 async def close_viewer_session(authority, session_id, reason):
     """``session.detach {end_reason}`` left *session_id* without viewers: close it now, or once idle.
+    A source in ``sessions.stop_on_close`` has its turn, queue and processes stopped first
+    (gateway/session_close_stop), so the close completes at once.
     Its own async delegations end now, mid-turn too, as main's CLI exit and TUI close ended them
     (#134889 LC-7); each returns as an interrupted completion, and ones its still-running turn starts
     later are refused until a viewer attaches again. Other sessions' work is untouched."""
@@ -86,6 +88,8 @@ async def close_viewer_session(authority, session_id, reason):
         return  # a viewer attached while the detach was off the loop: nothing closes or ends
     if is_history_mount(live):
         return  # stored history: no route, agent or delegation of its own
+    from gateway.session_close_stop import stop_on_close
+    await stop_on_close(authority, session_id, f'viewer_close:{reason}')
     from tools.async_delegation import interrupt_for_session, refuse_for_session
     route = live.route
     parents = tuple(dict.fromkeys((session_id, _physical_target(authority, session_id))))
@@ -177,19 +181,24 @@ def _section(config, key):
     return value if isinstance(value, dict) else {}
 
 
+def profile_config(authority):
+    """Blocking: the effective ``config.yaml`` of the profile that owns *authority*'s store."""
+    from hermes_cli.config_effective import load_user_config_effective
+    from gateway.session_local import profile_env_scope
+    home = Path(authority.db.db_path).resolve().parent
+    # A dropped socket detaches outside the RPC's owner scope: expand ``${VAR}`` against this profile.
+    with profile_env_scope(home):
+        return load_user_config_effective(home / 'config.yaml')
+
+
 def orphan_close_grace(authority, *, startup=False):
     """Blocking: ``sessions.orphan_end_grace_s`` of the profile that owns *authority*'s store (0 = never).
     Unset, the legacy backend's switches for the same reaping still opt out: ``dashboard.
     ws_orphan_reap_grace_s: 0`` (park forever) and, for *startup* arms, ``startup_orphan_sweep: false``."""
     from hermes_cli.config_defaults import DEFAULT_CONFIG
-    from hermes_cli.config_effective import load_user_config_effective
-    from gateway.session_local import profile_env_scope
     from utils import is_truthy_value
     default = DEFAULT_CONFIG['sessions']['orphan_end_grace_s']
-    home = Path(authority.db.db_path).resolve().parent
-    # A dropped socket detaches outside the RPC's owner scope: expand ``${VAR}`` against this profile.
-    with profile_env_scope(home):
-        config = load_user_config_effective(home / 'config.yaml')
+    config = profile_config(authority)
     sessions, dashboard = _section(config, 'sessions'), _section(config, 'dashboard')
     if 'orphan_end_grace_s' in sessions:
         return _seconds(sessions['orphan_end_grace_s'], default)
@@ -219,7 +228,8 @@ def _stopping(authority):
 
 def arm_orphan_close(authority, session_id, reason, grace):
     """*session_id* has no viewer and nobody closed it: unless one attaches within *grace* seconds,
-    close it as a viewer would, without stopping its turn or its async delegations (#106742). A
+    close it as a viewer would. The close itself stops nothing (#106742); a source in
+    ``sessions.stop_on_close`` had its work stopped already (gateway/session_close_stop). A
     stopping owner arms nothing; the next boot does (``recover_local_sessions``)."""
     live = authority.sessions.get(session_id)
     if not grace or live is None or live.subscribers or is_history_mount(live) or _stopping(authority):
@@ -230,7 +240,10 @@ def arm_orphan_close(authority, session_id, reason, grace):
 
 
 async def arm_detached_orphan_close(authority, session_id):
-    """``session.detach`` with no ``end_reason`` (a killed terminal, a dropped socket) left no viewer."""
+    """``session.detach`` with no ``end_reason`` (a killed terminal, a dropped socket) left no viewer.
+    Its work is stopped after its own, shorter grace (gateway/session_close_stop)."""
+    from gateway.session_close_stop import arm_vanished_viewer_stop
+    await arm_vanished_viewer_stop(authority, session_id)
     def grace():
         return orphan_close_grace(authority) if orphan_candidate(authority, session_id) else 0
     arm_orphan_close(authority, session_id, 'ws_orphan_reap', await asyncio.to_thread(grace))

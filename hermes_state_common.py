@@ -203,9 +203,10 @@ _RECOVERABLE_END_REASONS_SQL = ", ".join(f"'{reason}'" for reason in _RECOVERABL
 # rotation holding the lease) may clear it.  Recoverable set plus the TUI gateway's automatic reasons.
 # Superset of the recoverable set: those are already resumable accidents; the extra TUI reasons are the same
 # accident class but were historically only known to tui_gateway's _AUTOMATIC_SESSION_END_REASONS. See
-# #88197.
+# #88197. A hangup (the terminal went: its close button, SIGHUP) is the same class as ``ws_disconnect``; the
+# turn it stops may still be compressing as it winds down.
 _AUTOMATIC_END_REASONS = frozenset(_RECOVERABLE_END_REASONS) | {
-    "tui_shutdown", "ws_disconnect", "idle_timeout", "lru_evict"}
+    "tui_shutdown", "ws_disconnect", "idle_timeout", "lru_evict", "cli_hangup", "tui_hangup"}
 
 
 def is_automatic_end_reason(reason) -> bool:
