@@ -628,3 +628,17 @@ def test_closing_the_window_denies_a_pending_approval(tmp_path):
     assert result.returncode == 0, result.stdout + '\n' + result.stderr
     receipt = json.loads((state / 'receipt.json').read_text())
     assert receipt == {'command_ran': False, 'end_reason': 'cli_close', 'model_requests_after_close': 0}, receipt
+
+
+@pytest.mark.asyncio
+async def test_other_work_arriving_meanwhile_does_not_drain_a_parked_queue(tmp_path, monkeypatch):
+    """An automation admitted into a parked session (a process exit, a hook wake) schedules its drain: the
+    user's input from before the restart still waits for a window."""
+    from gateway.session_contract import SessionRef
+    authority, sid, _armed, turn = await _restart_with_queued_input(tmp_path, monkeypatch)
+    authority._schedule(SessionRef(authority.profile_id, sid))
+    if (drain := authority.sessions[sid].task) is not None:
+        await drain
+    await _settled(authority)
+    assert _outcomes(authority, sid)['r1'] == ('queued', None)
+    assert 'queued before the restart' not in turn.executed

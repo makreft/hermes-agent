@@ -500,6 +500,8 @@ class SessionAuthority:
         wake_bot_receipts(self, ref.session_id)
 
     def _schedule(self, ref):
+        if ref.session_id in self.parked_restores:
+            return  # restored at boot with no window yet: its FIFO waits for one (session_close_stop)
         from gateway.session_retirement import restore_retired
         restore_retired(self, ref.session_id)
         live = self.sessions[ref.session_id]

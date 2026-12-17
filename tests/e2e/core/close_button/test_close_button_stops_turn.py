@@ -4,9 +4,10 @@ A terminal emulator closes its PTY master when its window's close button is clic
 sends the client SIGHUP. Here a real client, the classic CLI (``python -m hermes_cli.main``,
 ``display.interface: cli``) or the Ink TUI (``--tui``), runs on a PTY against its own gateway daemon
 and a loopback model that never answers. Mid model call the master is closed, as the emulator does.
-The session must end with ``cli_hangup`` / ``tui_hangup`` while that model call is still held: only a
-turn the gateway interrupted settles then. ``stop_on_close_grace_s`` is 120 s, so the grace path
-cannot pass it; the model sees no further request.
+Within seconds the session must end with ``cli_hangup`` / ``tui_hangup`` while that model call is
+still held (only a turn the gateway interrupted settles then; ``stop_on_close_grace_s`` is 120 s, so
+the grace path cannot pass it), the gateway must have dropped the held call's connection (what aborts
+a generation on a real model server), and the model sees no further request.
 """
 
 from __future__ import annotations
@@ -34,6 +35,8 @@ pytestmark = [pytest.mark.platforms("linux"), pytest.mark.live_system_guard_bypa
 
 HOLD = "HANGUP01 hold the model call"
 GRACE_S = 120
+AT_ONCE_S = 10  # the close button stops "at once": well inside any grace, with slack for a loaded host
+ESTABLISHED = "01"
 
 
 class Terminal:
@@ -81,6 +84,16 @@ def _wait(pred, timeout: float, what: str):
     raise AssertionError(f"timed out waiting for {what}")
 
 
+def _server_side_state(port: int, peer_port: int) -> str | None:
+    """The TCP state (``/proc/net/tcp`` hex code) of the fake server's end of one client connection."""
+    want = (f"0100007F:{port:04X}", f"0100007F:{peer_port:04X}")
+    for line in Path("/proc/net/tcp").read_text().splitlines()[1:]:
+        fields = line.split()
+        if (fields[1], fields[2]) == want:
+            return fields[3]
+    return None
+
+
 def _sessions(ch: ClassicHome) -> list[tuple]:
     db = ch.hermes_home / "state.db"
     if not db.exists():
@@ -107,9 +120,11 @@ def _client(ch: ClassicHome, kind: str) -> Terminal:
 @pytest.mark.parametrize("kind", ["cli", "tui"])
 def test_the_close_button_stops_the_turn_at_once(tmp_path: Path, kind: str) -> None:
     held = threading.Event()
+    peer: list[int] = []
 
     def model(record):
         if HOLD in last_user(record.get("body") or {}):
+            peer.append(record["peer"][1])
             held.set()
             return Hang(seconds=GRACE_S * 2)
         return Text("ok")
@@ -125,14 +140,16 @@ def test_the_close_button_stops_the_turn_at_once(tmp_path: Path, kind: str) -> N
             terminal.type(HOLD)
             _wait(held.is_set, 60, f"the model call\n{terminal.output[-3000:].decode(errors='replace')}")
             calls = len(srv.main_requests())
+            assert _server_side_state(srv.port, peer[0]) == ESTABLISHED
 
             terminal.close_window()
-            started = time.monotonic()
             reason = f"{kind}_hangup"
-            ended = _wait(lambda: [row for row in _sessions(ch) if row[1] == reason and row[2]], 60,
+            ended = _wait(lambda: [row for row in _sessions(ch) if row[1] == reason and row[2]], AT_ONCE_S,
                           f"the session to end with {reason}\n{ch.diagnostics()}")
-            assert time.monotonic() - started < GRACE_S, "stopped by the grace, not by the close button"
             assert len(ended) == 1
+            # The client end closed the held call (the server's end sits in CLOSE_WAIT, or is gone).
+            _wait(lambda: _server_side_state(srv.port, peer[0]) != ESTABLISHED, AT_ONCE_S,
+                  "the gateway to drop the held model call's connection")
             assert len(srv.main_requests()) == calls, "the model was called again after the close"
         finally:
             ch.reap()
